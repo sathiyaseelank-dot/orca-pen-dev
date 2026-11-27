@@ -1,0 +1,41 @@
+{
+  "version": "2.25",
+  "children": [
+    {
+      "id": "screen-1",
+      "type": "frame",
+      "name": "Screen",
+      "x": 80,
+      "y": 80,
+      "width": 800,
+      "height": 520,
+      "fill": "#ffffff",
+      "cornerRadius": 12,
+      "layout": "vertical",
+      "padding": 40,
+      "gap": 16,
+      "clip": true,
+      "children": [
+        {
+          "id": "title-1",
+          "type": "text",
+          "name": "Heading",
+          "content": "New pen.dev Design",
+          "fontFamily": "Inter",
+          "fontSize": 32,
+          "fontWeight": "700",
+          "fill": "#111827"
+        },
+        {
+          "id": "sub-1",
+          "type": "text",
+          "name": "Subtitle",
+          "content": "Edit on the canvas, inspect properties, or ask an AI agent to design here.",
+          "fontFamily": "Inter",
+          "fontSize": 16,
+          "fill": "#6b7280"
+        }
+      ]
+    }
+  ]
+}

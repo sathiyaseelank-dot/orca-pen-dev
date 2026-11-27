@@ -1,0 +1,37 @@
+{
+  "manifestVersion": 2,
+  "id": "pen-dev-editor",
+  "name": "pen.dev",
+  "version": "0.1.0",
+  "description": "Visual canvas viewer and editor for .pen design files in Orca IDE.",
+  "icon": "images/icon.png",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "execution": "sandboxed-ui",
+  "pluginApi": 1,
+  "contributes": {
+    "customEditors": [
+      {
+        "id": "pen-editor",
+        "title": "pen.dev",
+        "icon": "images/icon.png",
+        "extensions": [
+          ".pen"
+        ],
+        "entry": "editor/main.ts",
+        "priority": "default",
+        "frame": "isolated"
+      }
+    ],
+    "newFiles": [
+      {
+        "id": "new-pen-design",
+        "title": "New pen.dev Design",
+        "extension": ".pen",
+        "template": "templates/empty.pen",
+        "icon": "images/icon.png"
+      }
+    ]
+  }
+}
