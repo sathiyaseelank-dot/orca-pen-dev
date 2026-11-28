@@ -54,6 +54,8 @@ const AGENT_SVGS: Record<string, string> = {
     '<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M12 2c1.2 5.2 4.8 8.8 10 10-5.2 1.2-8.8 4.8-10 10-1.2-5.2-4.8-8.8-10-10 5.2-1.2 8.8-4.8 10-10Z" fill="#4F46E5"/></svg>',
   opencode:
     '<svg width="16" height="16" viewBox="0 0 512 512" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M320 224V352H192V224H320Z" fill="currentColor" fill-opacity="0.28"/><path fill-rule="evenodd" clip-rule="evenodd" d="M384 416H128V96H384V416ZM320 160H192V352H320V160Z" fill="currentColor"/></svg>',
+  kilo:
+    '<svg width="16" height="16" viewBox="0 0 512 512" fill="none" xmlns="http://www.w3.org/2000/svg" style="border-radius:3px;"><path d="M512 0H0V512H512V0Z" fill="black"/><path d="M322 377H377V421H307.857L278 391.143V322H322V377ZM421 307.857L391.143 278H322V322L377 322V377H421V307.857ZM234 278H190V322H234V278ZM91 391.143L120.857 421H234V377H135V278H91V391.143ZM371.172 189.999V120.856L341.315 90.9995H278V135H327.172V189.999H278V233.999H421V189.999H371.172ZM135 91H91V233.999H135V184.5H190V233.999H234V184.5L190 140.5H135V91ZM234 91H190V140.5H234V91Z" fill="#FAF74F"/></svg>',
   cursor:
     '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><polygon points="12 2 21 7 21 17 12 22 3 17 3 7"/><path d="M12 22V12M21 7l-9 5-9-5"/></svg>'
 }
@@ -109,6 +111,10 @@ const AGENT_MODELS: Record<string, ModelOption[]> = {
     { id: 'gemini-2.5-pro', label: 'gemini-2.5-pro' }
   ],
   opencode: [
+    { id: 'anthropic/claude-sonnet-4.5', label: 'anthropic/claude-sonnet-4.5' },
+    { id: 'openai/gpt-5', label: 'openai/gpt-5' }
+  ],
+  kilo: [
     { id: 'anthropic/claude-sonnet-4.5', label: 'anthropic/claude-sonnet-4.5' },
     { id: 'openai/gpt-5', label: 'openai/gpt-5' }
   ],
@@ -376,11 +382,40 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
     updateChatSendState()
   })
 
+  const refreshInstalledAgents = async () => {
+    try {
+      const res = (await orca.plugin.request('pen.listAgents')) as { agents?: CliAgentInfo[] }
+      if (res?.agents?.length) {
+        const installed = res.agents.filter((a) => a.installed)
+        if (installed.length > 0) {
+          const prevIds = cliAgents.map((a) => a.id).join(',')
+          const nextIds = installed.map((a) => a.id).join(',')
+          cliAgents = installed
+          if (!cliAgents.some((a) => a.id === selectedAgentId)) {
+            selectedAgentId = cliAgents[0].id
+            selectedModel = (AGENT_MODELS[selectedAgentId] ?? [])[0]?.id ?? ''
+          }
+          if (prevIds !== nextIds) {
+            renderPickerButton()
+            if (chatPickerPopover.classList.contains('open')) renderPickerPopover()
+          }
+        }
+      }
+    } catch {}
+  }
+
   chatPickerBtn.addEventListener('click', (e) => {
     e.stopPropagation()
     const willOpen = !chatPickerPopover.classList.contains('open')
-    if (willOpen) renderPickerPopover()
+    if (willOpen) {
+      renderPickerPopover()
+      void refreshInstalledAgents()
+    }
     chatPickerPopover.classList.toggle('open', willOpen)
+  })
+
+  window.addEventListener('focus', () => {
+    void refreshInstalledAgents()
   })
 
   window.addEventListener('click', () => {

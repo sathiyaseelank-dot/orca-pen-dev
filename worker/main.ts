@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { constants } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 
@@ -18,16 +18,29 @@ export interface ModelOption {
   label: string
 }
 
-const SEARCH_PATH = `/home/inkyank-01/.local/bin:/home/inkyank-01/.npm-global/bin:/usr/local/bin:/usr/bin:/bin:${process.env.PATH ?? ''}`
+const HOME = homedir()
+const SEARCH_PATH = [
+  join(HOME, '.local/bin'),
+  join(HOME, '.npm-global/bin'),
+  join(HOME, '.opencode/bin'),
+  join(HOME, '.cargo/bin'),
+  '/usr/local/bin',
+  '/usr/bin',
+  '/bin',
+  process.env.PATH ?? ''
+]
+  .filter(Boolean)
+  .join(':')
 
 const CLI_AGENTS = [
   { id: 'claude', label: 'Claude Code', bin: 'claude', penAgent: 'claude' },
   { id: 'codex', label: 'OpenAI Codex', bin: 'codex', penAgent: 'codex' },
-  { id: 'agy', label: 'Antigravity (agy)', bin: 'agy', penAgent: 'agy' },
+  { id: 'agy', label: 'Antigravity', bin: 'agy', penAgent: 'agy' },
   { id: 'copilot', label: 'GitHub Copilot', bin: 'copilot', penAgent: 'copilot' },
-  { id: 'gemini', label: 'Gemini CLI', bin: 'gemini', penAgent: 'google' },
+  { id: 'kilo', label: 'Kilocode', bin: 'kilo', penAgent: 'openrouter' },
   { id: 'opencode', label: 'OpenCode', bin: 'opencode', penAgent: 'openrouter' },
-  { id: 'cursor', label: 'Cursor Agent', bin: 'cursor', penAgent: 'cursor' }
+  { id: 'gemini', label: 'Gemini CLI', bin: 'gemini', penAgent: 'google' },
+  { id: 'cursor', label: 'Cursor', bin: 'cursor-agent', penAgent: 'cursor' }
 ]
 
 const FALLBACK_MODELS: Record<string, ModelOption[]> = {
