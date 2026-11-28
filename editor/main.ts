@@ -360,6 +360,78 @@ style.textContent = `
     background: #991b1b; color: #fee2e2; padding: 8px 14px; border-radius: 8px;
     font-size: 12px; z-index: 40; box-shadow: 0 4px 12px rgba(0,0,0,0.3);
   }
+
+  /* Bottom floating AI chat box */
+  .chat-dock {
+    position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%);
+    width: min(620px, calc(100% - 620px)); min-width: 340px;
+    z-index: 25; display: flex; flex-direction: column; gap: 6px;
+    pointer-events: none;
+  }
+  .chat-box {
+    pointer-events: auto;
+    background: var(--orca-card, #ffffff);
+    color: var(--orca-card-foreground, #18181b);
+    border: 1px solid var(--orca-border, rgba(0,0,0,0.1));
+    border-radius: 16px;
+    box-shadow: 0 6px 26px rgba(0,0,0,0.1), 0 1px 4px rgba(0,0,0,0.06);
+    padding: 10px 12px 8px;
+    display: flex; flex-direction: column; gap: 6px;
+  }
+  .chat-input {
+    width: 100%; border: none; background: transparent; outline: none; resize: none;
+    color: var(--orca-foreground, #18181b);
+    font-family: inherit; font-size: 13px; line-height: 1.45;
+    min-height: 24px; max-height: 110px;
+  }
+  .chat-input::placeholder { color: var(--orca-muted-foreground, #9ca3af); }
+  .chat-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .chat-bar-left, .chat-bar-right {
+    display: flex; align-items: center; gap: 6px;
+  }
+  .chat-select {
+    border: 1px solid transparent; border-radius: 8px;
+    background: transparent; color: var(--orca-muted-foreground, #52525b);
+    font-size: 11.5px; font-weight: 500; padding: 4px 6px; cursor: pointer; outline: none;
+  }
+  .chat-select:hover {
+    background: var(--orca-muted, rgba(128,128,128,0.1));
+    color: var(--orca-foreground, #18181b);
+  }
+  .chat-select option {
+    background: var(--orca-card, #ffffff);
+    color: var(--orca-card-foreground, #18181b);
+  }
+  .chat-send-btn {
+    width: 28px; height: 28px; border-radius: 999px; border: none;
+    background: var(--orca-muted, #e4e4e7);
+    color: var(--orca-muted-foreground, #71717a);
+    display: inline-flex; align-items: center; justify-content: center;
+    cursor: pointer; transition: background 0.12s, color 0.12s;
+  }
+  .chat-send-btn.ready {
+    background: var(--orca-foreground, #18181b);
+    color: var(--orca-background, #ffffff);
+  }
+  .chat-send-btn:disabled { opacity: 0.5; cursor: default; }
+  .chat-status {
+    pointer-events: auto; align-self: center;
+    background: var(--orca-card, #ffffff); color: var(--orca-card-foreground, #18181b);
+    border: 1px solid var(--orca-border, rgba(0,0,0,0.1));
+    border-radius: 999px; padding: 4px 12px; font-size: 11px;
+    box-shadow: 0 2px 10px rgba(0,0,0,0.08);
+    display: none; align-items: center; gap: 8px;
+  }
+  .chat-status.visible { display: inline-flex; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .chat-spinner {
+    width: 14px; height: 14px; border: 2px solid var(--orca-border, rgba(128,128,128,0.25));
+    border-top-color: var(--orca-foreground, #18181b); border-radius: 50%;
+    animation: spin 0.7s linear infinite; display: none;
+  }
+  .chat-spinner.visible { display: inline-block; }
 `
 document.head.appendChild(style)
 
@@ -431,6 +503,34 @@ app.innerHTML = `
     <button id="btn-zoom-reset" title="Reset 100%">100%</button>
     <button id="btn-zoom-in" title="Zoom In">+</button>
   </div>
+  <div class="chat-dock">
+    <div class="chat-status" id="chat-status">
+      <span id="chat-status-text"></span>
+      <button class="icon-btn-sm" id="chat-status-close" title="Dismiss" style="width:16px;height:16px;">×</button>
+    </div>
+    <div class="chat-box">
+      <textarea class="chat-input" id="chat-input" rows="1" placeholder="Ask anything, describe a design or edit (@selected supported)..."></textarea>
+      <div class="chat-bar">
+        <div class="chat-bar-left">
+          <button class="icon-btn-sm" id="chat-attach-btn" title="Mention selected node (@selected)">+</button>
+          <select class="chat-select" id="chat-provider" title="Provider">
+            <option value="claude">Claude</option>
+            <option value="codex">Codex</option>
+            <option value="google">Google</option>
+            <option value="xai">xAI</option>
+            <option value="openrouter">OpenRouter</option>
+          </select>
+        </div>
+        <div class="chat-bar-right">
+          <select class="chat-select" id="chat-model" title="Model"></select>
+          <span class="chat-spinner" id="chat-spinner"></span>
+          <button class="chat-send-btn" id="chat-send" title="Send (Enter)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
   <div class="status-toast" id="status-toast"></div>
 `
 document.body.appendChild(app)
@@ -470,6 +570,36 @@ let toastTimer: number | undefined
 let saveStateTimer: number | undefined
 
 const UI_STATE_KEY = 'orca-pen-dev:ui'
+const PROVIDER_MODELS: Record<string, string[]> = {
+  claude: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-opus-4-7', 'claude-sonnet-4-6', 'claude-haiku-5-5', 'claude-fable-5-2'],
+  codex: ['gpt-6.1-terra', 'gpt-6.2-astra', 'gpt-6.1-sol', 'gpt-5.5'],
+  google: ['gemini-3.5-pro', 'gemini-3.5-flash'],
+  xai: ['grok-4', 'grok-3'],
+  openrouter: ['anthropic/claude-sonnet-4.5', 'openai/gpt-5']
+}
+
+const chatInput = document.getElementById('chat-input') as HTMLTextAreaElement
+const chatProvider = document.getElementById('chat-provider') as HTMLSelectElement
+const chatModel = document.getElementById('chat-model') as HTMLSelectElement
+const chatSend = document.getElementById('chat-send') as HTMLButtonElement
+const chatSpinner = document.getElementById('chat-spinner')!
+const chatStatus = document.getElementById('chat-status')!
+const chatStatusText = document.getElementById('chat-status-text')!
+let chatBusy = false
+
+function populateModels(provider: string, preferredModel?: string) {
+  const list = PROVIDER_MODELS[provider] ?? []
+  chatModel.innerHTML = ''
+  for (const m of list) {
+    const opt = document.createElement('option')
+    opt.value = m
+    opt.textContent = m
+    chatModel.appendChild(opt)
+  }
+  if (preferredModel && list.includes(preferredModel)) {
+    chatModel.value = preferredModel
+  }
+}
 
 function getDocStateKey(doc: PenDocument): string {
   if (doc.fileToken) return `orca-pen-dev:doc:${doc.fileToken}`
@@ -485,7 +615,9 @@ function saveUiState() {
       JSON.stringify({
         leftCollapsed: panelLeft.classList.contains('collapsed'),
         rightCollapsed: panelRight.classList.contains('collapsed'),
-        activeLeftTab
+        activeLeftTab,
+        provider: chatProvider.value,
+        model: chatModel.value
       })
     )
   } catch {}
@@ -494,8 +626,17 @@ function saveUiState() {
 function restoreUiState() {
   try {
     const raw = localStorage.getItem(UI_STATE_KEY)
-    if (!raw) return
-    const st = JSON.parse(raw) as { leftCollapsed?: boolean; rightCollapsed?: boolean; activeLeftTab?: LeftTab }
+    if (!raw) {
+      populateModels(chatProvider.value)
+      return
+    }
+    const st = JSON.parse(raw) as {
+      leftCollapsed?: boolean
+      rightCollapsed?: boolean
+      activeLeftTab?: LeftTab
+      provider?: string
+      model?: string
+    }
     if (st.leftCollapsed) panelLeft.classList.add('collapsed')
     if (st.rightCollapsed) {
       panelRight.classList.add('collapsed')
@@ -508,7 +649,13 @@ function restoreUiState() {
         b.classList.toggle('active', (b as HTMLElement).dataset.tab === activeLeftTab)
       })
     }
-  } catch {}
+    if (st.provider && PROVIDER_MODELS[st.provider]) {
+      chatProvider.value = st.provider
+    }
+    populateModels(chatProvider.value, st.model)
+  } catch {
+    populateModels(chatProvider.value)
+  }
 }
 
 function saveDocState() {
@@ -1899,6 +2046,102 @@ function loadFromText(text: string, isInitialLoad = false) {
     requestAnimationFrame(() => fitToViewport())
   }
 }
+
+// Chat box interactions
+function updateChatSendState() {
+  chatSend.classList.toggle('ready', !chatBusy && chatInput.value.trim().length > 0)
+  chatSend.disabled = chatBusy
+}
+
+chatInput.addEventListener('input', () => {
+  chatInput.style.height = 'auto'
+  chatInput.style.height = `${Math.min(110, chatInput.scrollHeight)}px`
+  updateChatSendState()
+})
+
+chatProvider.addEventListener('change', async () => {
+  populateModels(chatProvider.value)
+  saveUiState()
+  try {
+    const res = (await orca.plugin.request('pen.listModels', { provider: chatProvider.value })) as { models?: string[] }
+    if (res?.models?.length) {
+      PROVIDER_MODELS[chatProvider.value] = res.models
+      populateModels(chatProvider.value)
+      saveUiState()
+    }
+  } catch {}
+})
+
+chatModel.addEventListener('change', () => saveUiState())
+
+document.getElementById('chat-attach-btn')!.addEventListener('click', () => {
+  const node = selectedId ? findNodeById(currentDoc.children, selectedId) : null
+  const mention = node ? `@${node.name || node.id} ` : '@selected '
+  chatInput.value = `${chatInput.value}${mention}`
+  chatInput.focus()
+  updateChatSendState()
+})
+
+document.getElementById('chat-status-close')!.addEventListener('click', () => {
+  chatStatus.classList.remove('visible')
+})
+
+async function sendChatPrompt() {
+  const rawPrompt = chatInput.value.trim()
+  if (!rawPrompt || chatBusy || session?.readOnly) return
+
+  const selNode = selectedId ? findNodeById(currentDoc.children, selectedId) : null
+  const prompt = selNode
+    ? `${rawPrompt}\n\n(Selected node: id="${selNode.id}", name="${selNode.name ?? ''}", type="${selNode.type}")`
+    : rawPrompt
+
+  chatBusy = true
+  chatSpinner.classList.add('visible')
+  chatStatusText.textContent = `Generating with ${chatProvider.value} / ${chatModel.value}…`
+  chatStatus.classList.add('visible')
+  updateChatSendState()
+
+  try {
+    const res = (await orca.plugin.request(
+      'pen.generate',
+      {
+        prompt,
+        provider: chatProvider.value,
+        model: chatModel.value,
+        documentJson: serializePenDocument(currentDoc)
+      },
+      { timeoutMs: 120_000 }
+    )) as { ok: boolean; documentJson?: string; error?: string }
+
+    if (!res?.ok || !res.documentJson) {
+      chatStatusText.textContent = `Error: ${res?.error ?? 'Generation failed'}`
+      return
+    }
+    const parsed = parsePenDocument(res.documentJson)
+    if (!parsed.ok) {
+      chatStatusText.textContent = `Invalid .pen output: ${parsed.error}`
+      return
+    }
+    chatInput.value = ''
+    chatInput.style.height = 'auto'
+    commitDoc(parsed.doc)
+    chatStatusText.textContent = `✓ Updated canvas (${chatModel.value})`
+  } catch (err) {
+    chatStatusText.textContent = `Error: ${err instanceof Error ? err.message : String(err)}`
+  } finally {
+    chatBusy = false
+    chatSpinner.classList.remove('visible')
+    updateChatSendState()
+  }
+}
+
+chatSend.addEventListener('click', sendChatPrompt)
+chatInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault()
+    void sendChatPrompt()
+  }
+})
 
 restoreUiState()
 applyTransform()

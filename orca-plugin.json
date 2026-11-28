@@ -8,7 +8,8 @@
   "engines": {
     "orca": ">=1.4.248"
   },
-  "execution": "sandboxed-ui",
+  "execution": "trusted-worker",
+  "main": "worker/main.ts",
   "pluginApi": 1,
   "contributes": {
     "customEditors": [
