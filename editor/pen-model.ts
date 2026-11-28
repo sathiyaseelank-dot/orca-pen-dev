@@ -247,6 +247,18 @@ export function findNodeById(nodes: PenNode[], id: string): PenNode | null {
   return null
 }
 
+export function findNodeByName(nodes: PenNode[], name?: string): PenNode | null {
+  if (!name) return null
+  for (const node of nodes) {
+    if (node.name === name) return node
+    if (node.children) {
+      const found = findNodeByName(node.children, name)
+      if (found) return found
+    }
+  }
+  return null
+}
+
 export function findParentOf(
   nodes: PenNode[],
   id: string,
@@ -302,6 +314,125 @@ export function insertNodeInTree(nodes: PenNode[], parentId: string | null, newN
     }
     return node
   })
+}
+
+export function mergePreservingExistingScreens(
+  currentDoc: PenDocument,
+  incomingDoc: PenDocument,
+  selectedId?: string | null
+): PenDocument {
+  // If current document has no children, incoming is the entire new canvas.
+  if (!currentDoc.children || currentDoc.children.length === 0) {
+    return incomingDoc
+  }
+
+  // If incoming has no children or is empty, don't wipe out the existing canvas!
+  if (!incomingDoc.children || incomingDoc.children.length === 0) {
+    return currentDoc
+  }
+
+  const currentChildren = currentDoc.children
+  const incomingChildren = incomingDoc.children
+
+  const incomingTopIds = new Set(incomingChildren.map((c) => c.id))
+  const missingTopFrames = currentChildren.filter((c) => !incomingTopIds.has(c.id))
+
+  // If incoming document preserved all top-level frames, we accept it as a whole update
+  if (missingTopFrames.length === 0) {
+    return incomingDoc
+  }
+
+  // Safe Non-Destructive Merge: The incoming document dropped one or more top-level screens!
+  // We keep all existing top-level frames and merge incoming changes/additions into them.
+  let nextChildren = [...currentChildren]
+
+  for (const incNode of incomingChildren) {
+    // 1. Matches existing node by ID anywhere in the tree
+    const existingById = findNodeById(nextChildren, incNode.id)
+    if (existingById) {
+      nextChildren = updateNodeInTree(nextChildren, incNode.id, incNode)
+      continue
+    }
+
+    // 2. Matches existing node by name and type if ID was regenerated
+    const existingByName = findNodeByName(nextChildren, incNode.name)
+    if (existingByName && existingByName.type === incNode.type) {
+      nextChildren = updateNodeInTree(nextChildren, existingByName.id, incNode)
+      continue
+    }
+
+    // 3. New node: insert inside selected container, or inside single screen, or place as new screen
+    let containerId: string | null = null
+    if (selectedId) {
+      const target = findNodeById(nextChildren, selectedId)
+      if (target && (target.type === 'frame' || target.type === 'group')) {
+        containerId = target.id
+      } else if (target) {
+        const parentInfo = findParentOf(nextChildren, selectedId)
+        if (parentInfo?.parent && (parentInfo.parent.type === 'frame' || parentInfo.parent.type === 'group')) {
+          containerId = parentInfo.parent.id
+        }
+      }
+    }
+
+    if (containerId && incNode.type !== 'frame') {
+      nextChildren = insertNodeInTree(nextChildren, containerId, incNode)
+    } else if (
+      currentChildren.length === 1 &&
+      currentChildren[0].type === 'frame' &&
+      incNode.type !== 'frame'
+    ) {
+      // If there's only 1 top-level frame (e.g. Login Screen) and new node is a UI component,
+      // place it inside that single screen
+      nextChildren = insertNodeInTree(nextChildren, currentChildren[0].id, incNode)
+    } else if (incNode.type !== 'frame' && nextChildren.some((c) => c.type === 'frame')) {
+      // Multiple frames: attach component into the first frame rather than leaving it floating outside
+      const firstFrame = nextChildren.find((c) => c.type === 'frame')!
+      nextChildren = insertNodeInTree(nextChildren, firstFrame.id, incNode)
+    } else {
+      // Position as a new screen/frame alongside existing screens
+      let maxX = 0
+      for (const c of nextChildren) {
+        const x = c.x ?? 0
+        const w = typeof c.width === 'number' ? c.width : 390
+        maxX = Math.max(maxX, x + w)
+      }
+      const placedNode: PenNode = {
+        ...incNode,
+        x: incNode.x !== undefined ? incNode.x : maxX + 40,
+        y: incNode.y !== undefined ? incNode.y : (nextChildren[0]?.y ?? 40)
+      }
+      nextChildren.push(placedNode)
+    }
+  }
+
+  return {
+    version: incomingDoc.version || currentDoc.version,
+    themes: { ...(currentDoc.themes ?? {}), ...(incomingDoc.themes ?? {}) },
+    variables: { ...(currentDoc.variables ?? {}), ...(incomingDoc.variables ?? {}) },
+    children: nextChildren
+  }
+}
+
+export function buildDocumentOutline(doc: PenDocument, maxDepth: number = 3): string {
+  if (!doc.children || doc.children.length === 0) return 'Canvas is empty.'
+  const lines: string[] = []
+  function visit(node: PenNode, depth: number) {
+    if (depth > maxDepth) return
+    const indent = '  '.repeat(depth)
+    const nameStr = node.name ? ` "${node.name}"` : ''
+    const sizeStr = node.width && node.height ? ` (${node.width}x${node.height})` : ''
+    lines.push(`${indent}- [${node.type}] id="${node.id}"${nameStr}${sizeStr}`)
+    if (node.children && depth < maxDepth) {
+      for (const child of node.children) {
+        visit(child, depth + 1)
+      }
+    }
+  }
+  for (const child of doc.children) {
+    visit(child, 0)
+  }
+  return lines.join('\n')
 }
 
 export function countNodes(nodes: PenNode[]): number {

@@ -15,6 +15,7 @@ canvas live, so **editing the JSON file directly is the intended workflow here**
 - Do not run shell commands, do not fetch from the web, and do not touch other files.
   Only reads and edits of `design.pen` are approved; anything else is rejected.
 - Keep every existing node's `id` unless the request asks to remove it. Keep `fileToken`.
+- **CRITICAL PRESERVATION RULE**: Keep every existing screen and frame. Do NOT drop existing screens (e.g., Login Screen). When editing a screen, insert inside or update the targeted element while keeping all sibling nodes intact. Never replace root `children` with only the new element.
 - Reply with a short summary of what you changed.
 
 ## .pen v2.25 schema

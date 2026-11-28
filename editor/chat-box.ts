@@ -1,4 +1,11 @@
-import { parsePenDocument, serializePenDocument, type PenDocument, type PenNode } from './pen-model'
+import {
+  parsePenDocument,
+  serializePenDocument,
+  mergePreservingExistingScreens,
+  buildDocumentOutline,
+  type PenDocument,
+  type PenNode
+} from './pen-model'
 import { renderTranscript, statusText, type ChatTurn, type TranscriptUi } from './chat-transcript'
 
 export interface CliAgentInfo {
@@ -487,7 +494,11 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
 
   const applyDoc = (turnId: string, documentJson: string, ack: boolean) => {
     const parsed = parsePenDocument(documentJson)
-    if (parsed.ok) options.onApplyDocument(parsed.doc)
+    if (parsed.ok) {
+      const current = options.getDocument()
+      const merged = mergePreservingExistingScreens(current, parsed.doc, options.getSelectedNode()?.id)
+      options.onApplyDocument(merged)
+    }
     if (ack) void orca.plugin.request('pen.chatAckDoc', { docKey: chatDocKey, turnId }).catch(() => {})
   }
 
@@ -536,8 +547,25 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
   window.addEventListener('focus', () => void refreshFromWorker())
 
   const buildPrompt = (rawPrompt: string): string => {
+    const doc = options.getDocument()
+    const outline = buildDocumentOutline(doc)
     const node = options.getSelectedNode()
-    return node ? `${rawPrompt}\n\n(Selected node: id="${node.id}", name="${node.name ?? ''}", type="${node.type}")` : rawPrompt
+    const selectionContext = node
+      ? `Selected node: id="${node.id}", name="${node.name ?? ''}", type="${node.type}"`
+      : 'No specific node selected'
+
+    return [
+      rawPrompt,
+      '',
+      '--- Current Canvas Outline ---',
+      outline,
+      selectionContext,
+      '',
+      'CRITICAL RULES:',
+      '- Keep all existing top-level screens and frames. Do NOT drop or erase existing screens (e.g. Login Screen).',
+      '- When adding or editing an element inside a screen, keep all sibling elements intact.',
+      '- Return the complete valid updated JSON file with all screens preserved.'
+    ].join('\n')
   }
 
   const sendChatPrompt = async () => {

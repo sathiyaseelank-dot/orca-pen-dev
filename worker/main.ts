@@ -215,6 +215,11 @@ function buildPenDesignPrompt(filePath: string, userPrompt: string): string {
     '- Icon nodes use "library": "lucide", "icon": "arrow-right"|"mail"|"lock"|"eye"|"check"|"search"|"user"|"star"|"menu", "width": 16, "height": 16, "fill": "#...".',
     '- Top-level screen frames should be placed at x/y (e.g. x: 0, y: 0, width: 1440, height: 900 for web or width: 390, height: 844 for mobile).',
     '',
+    'CRITICAL PRESERVATION & EDITING RULES:',
+    '- DO NOT ERASE OR DROP EXISTING SCREENS. The file may contain existing screens (e.g. Login Screen, Home Screen, etc.). Keep every existing top-level screen and frame.',
+    '- When the user asks to add or change an element on an existing screen, locate that screen inside "children", and insert or update the element inside it while keeping ALL OTHER sibling elements and screens intact.',
+    '- NEVER overwrite the root "children" array with just the single new element or partial snippet. The root "children" must retain all screens.',
+    '',
     `Design request: ${userPrompt}`
   ].join('\n')
 }
