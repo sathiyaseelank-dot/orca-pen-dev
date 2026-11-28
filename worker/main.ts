@@ -172,7 +172,7 @@ export default function activate(orca: OrcaWorkerApi) {
       const clean = stripAnsi(res.stdout)
       const models: ModelOption[] = []
       for (const line of clean.split('\n')) {
-        const m = line.trim().match(/^([a-zA-Z0-9._-]+)\s{2,}(.+)$/)
+        const m = line.trim().match(/^([a-zA-Z0-9._-]+)\s+(.+)$/)
         if (m) models.push({ id: m[1], label: m[2].trim() })
       }
       return { models, ...(res.code !== 0 && models.length === 0 ? { error: res.stderr.trim() } : {}) }
