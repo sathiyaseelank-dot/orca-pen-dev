@@ -22,8 +22,15 @@ interface GroupedModel {
   fallbackId: string
 }
 
+interface ChatMessage {
+  role: 'user' | 'assistant' | 'error'
+  text: string
+  ts: number
+}
+
 export interface ChatBoxOptions {
   mount: HTMLElement
+  getDocKey: () => string
   getDocument: () => PenDocument
   getSelectedNode: () => PenNode | null
   isReadOnly: () => boolean
@@ -39,6 +46,7 @@ export interface ChatBoxOptions {
 
 export interface ChatBoxHandle {
   getState: () => { agentId: string; model: string; effort: EffortLevel; executionMode: 'canvas' | 'terminal' }
+  syncSession: () => void
 }
 
 const AGENT_SVGS: Record<string, string> = {
@@ -47,7 +55,7 @@ const AGENT_SVGS: Record<string, string> = {
   codex:
     '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" xmlns="http://www.w3.org/2000/svg"><path d="M9.205 8.658v-2.26c0-.19.072-.333.238-.428l4.543-2.616c.619-.357 1.356-.523 2.117-.523 2.854 0 4.662 2.212 4.662 4.566 0 .167 0 .357-.024.547l-4.71-2.759a.797.797 0 00-.856 0l-5.97 3.473zm10.609 8.8V12.06c0-.333-.143-.57-.429-.737l-5.97-3.473 1.95-1.118a.433.433 0 01.476 0l4.543 2.617c1.309.76 2.189 2.378 2.189 3.948 0 1.808-1.07 3.473-2.76 4.163zM7.802 12.703l-1.95-1.142c-.167-.095-.239-.238-.239-.428V5.899c0-2.545 1.95-4.472 4.591-4.472 1 0 1.927.333 2.712.928L8.23 5.067c-.285.166-.428.404-.428.737v6.898zM12 15.128l-2.795-1.57v-3.33L12 8.658l2.795 1.57v3.33L12 15.128zm1.796 7.23c-1 0-1.927-.332-2.712-.927l4.686-2.712c.285-.166.428-.404.428-.737v-6.898l1.974 1.142c.167.095.238.238.238.428v5.233c0 2.545-1.974 4.472-4.614 4.472zm-5.637-5.303l-4.544-2.617c-1.308-.761-2.188-2.378-2.188-3.948A4.482 4.482 0 014.21 6.327v5.423c0 .333.143.571.428.738l5.947 3.449-1.95 1.118a.432.432 0 01-.476 0zm-.262 3.9c-2.688 0-4.662-2.021-4.662-4.519 0-.19.024-.38.047-.57l4.686 2.71c.286.167.571.167.856 0l5.97-3.448v2.26c0 .19-.07.333-.237.428l-4.543 2.616c-.619.357-1.356.523-2.117.523zm5.899 2.83a5.947 5.947 0 005.827-4.756C22.287 18.339 24 15.84 24 13.296c0-1.665-.713-3.282-1.998-4.448.119-.5.19-.999.19-1.498 0-3.401-2.759-5.947-5.946-5.947-.642 0-1.26.095-1.88.31A5.962 5.962 0 0010.205 0a5.947 5.947 0 00-5.827 4.757C1.713 5.447 0 7.945 0 10.49c0 1.666.713 3.283 1.998 4.448-.119.5-.19 1-.19 1.499 0 3.401 2.759 5.946 5.946 5.946.642 0 1.26-.095 1.88-.309a5.96 5.96 0 004.162 1.713z"/></svg>',
   agy:
-    '<img src="data:image/svg+xml,%3Csvg%20width%3D%2216%22%20height%3D%2216%22%20viewBox%3D%220%200%20136%20136%22%20fill%3D%22none%22%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%3E%3Cg%20transform%3D%22translate(12%2010)%22%3E%3Cpath%20d%3D%22M89.6992%2093.695C94.3659%2097.195%20101.366%2094.8617%2094.9492%2088.445C75.6992%2069.7783%2079.7825%2018.445%2055.8659%2018.445C31.9492%2018.445%2036.0325%2069.7783%2016.7825%2088.445C9.78251%2095.445%2017.3658%2097.195%2022.0325%2093.695C40.1159%2081.445%2038.9492%2059.8617%2055.8659%2059.8617C72.7825%2059.8617%2071.6159%2081.445%2089.6992%2093.695Z%22%20fill%3D%22%233186FF%22%2F%3E%3Cmask%20id%3D%22ag_fav_m%22%20style%3D%22mask-type%3Aalpha%22%20maskUnits%3D%22userSpaceOnUse%22%20x%3D%2213%22%20y%3D%2218%22%20width%3D%2285%22%20height%3D%2278%22%3E%3Cpath%20d%3D%22M89.6992%2093.695C94.3659%2097.195%20101.366%2094.8617%2094.9492%2088.445C75.6992%2069.7783%2079.7825%2018.445%2055.8659%2018.445C31.9492%2018.445%2036.0325%2069.7783%2016.7825%2088.445C9.78251%2095.445%2017.3658%2097.195%2022.0325%2093.695C40.1159%2081.445%2038.9492%2059.8617%2055.8659%2059.8617C72.7825%2059.8617%2071.6159%2081.445%2089.6992%2093.695Z%22%20fill%3D%22black%22%2F%3E%3C%2Fmask%3E%3Cg%20mask%3D%22url(%23ag_fav_m)%22%3E%3Cg%20filter%3D%22url(%23ag_fav_f0)%22%3E%3Cellipse%20cx%3D%2222.7873%22%20cy%3D%2226.8098%22%20rx%3D%2222.7873%22%20ry%3D%2226.8098%22%20transform%3D%22matrix(-0.112784%200.99362%20-0.99362%20-0.112781%2066.2473%20-15.5344)%22%20fill%3D%22%23FFE432%22%2F%3E%3C%2Fg%3E%3Cg%20filter%3D%22url(%23ag_fav_f1)%22%3E%3Cellipse%20cx%3D%2296.491%22%20cy%3D%2235.1231%22%20rx%3D%2229.5007%22%20ry%3D%2230.1492%22%20transform%3D%22rotate(76.9243%2096.491%2035.1231)%22%20fill%3D%22%23FC413D%22%2F%3E%3C%2Fg%3E%3Cg%20filter%3D%22url(%23ag_fav_f2)%22%3E%3Cellipse%20cx%3D%229.02988%22%20cy%3D%2241.6647%22%20rx%3D%2230.832%22%20ry%3D%2239.9417%22%20transform%3D%22rotate(74.1257%209.02988%2041.6647)%22%20fill%3D%22%2300B95C%22%2F%3E%3C%2Fg%3E%3Cg%20filter%3D%22url(%23ag_fav_f3)%22%3E%3Cellipse%20cx%3D%2211.2212%22%20cy%3D%2242.8915%22%20rx%3D%2230.22%22%20ry%3D%2233.2695%22%20transform%3D%22rotate(45.6065%2011.2212%2042.8915)%22%20fill%3D%22%2300B95C%22%2F%3E%3C%2Fg%3E%3Cg%20filter%3D%22url(%23ag_fav_f4)%22%3E%3Cellipse%20cx%3D%2275.7546%22%20cy%3D%22104.822%22%20rx%3D%2229.0177%22%20ry%3D%2227.943%22%20transform%3D%22rotate(76.9243%2075.7546%20104.822)%22%20fill%3D%22%233186FF%22%2F%3E%3C%2Fg%3E%3Cg%20filter%3D%22url(%23ag_fav_f5)%22%3E%3Cellipse%20cx%3D%2233.5661%22%20cy%3D%2235.4043%22%20rx%3D%2233.5661%22%20ry%3D%2235.4043%22%20transform%3D%22matrix(-0.409539%200.912293%20-0.912294%20-0.409537%20101.25%20-15.1674)%22%20fill%3D%22%23FBBC04%22%2F%3E%3C%2Fg%3E%3Cg%20filter%3D%22url(%23ag_fav_f6)%22%3E%3Cpath%20d%3D%22M2.56802%20149.695C-15.8116%20142.48%2015.5987%2083.1163%2023.4093%2063.2203C31.22%2043.3244%2052.4514%2033.0447%2070.831%2040.26C89.2107%2047.4753%20110.996%2087.2162%20103.185%20107.112C95.3742%20127.008%2020.9477%20156.91%202.56802%20149.695Z%22%20fill%3D%22%233186FF%22%2F%3E%3C%2Fg%3E%3Cg%20filter%3D%22url(%23ag_fav_f7)%22%3E%3Cpath%20d%3D%22M113.934%2075.8079C109.013%2081.5509%2096.1724%2078.6224%2085.253%2069.2667C74.3335%2059.911%2069.4704%2047.6711%2074.391%2041.928C79.3116%2036.185%2092.1525%2039.1136%20103.072%2048.4692C113.991%2057.8249%20118.855%2070.0648%20113.934%2075.8079Z%22%20fill%3D%22%23749BFF%22%2F%3E%3C%2Fg%3E%3Cg%20filter%3D%22url(%23ag_fav_f8)%22%3E%3Cellipse%20cx%3D%2292.611%22%20cy%3D%2223.7962%22%20rx%3D%2244.2411%22%20ry%3D%2227.5016%22%20transform%3D%22rotate(34.0763%2092.611%2023.7962)%22%20fill%3D%22%23FC413D%22%2F%3E%3C%2Fg%3E%3Cg%20filter%3D%22url(%23ag_fav_f9)%22%3E%3Cellipse%20cx%3D%2223.4949%22%20cy%3D%2229.5887%22%20rx%3D%2223.7071%22%20ry%3D%2213.7869%22%20transform%3D%22rotate(112.516%2023.4949%2029.5887)%22%20fill%3D%22%23FFEE48%22%2F%3E%3C%2Fg%3E%3C%2Fg%3E%3C%2Fg%3E%3Cdefs%3E%3Cfilter%20id%3D%22ag_fav_f0%22%20x%3D%222.49348%22%20y%3D%22-26.5423%22%20width%3D%2269.0899%22%20height%3D%2261.2525%22%20filterUnits%3D%22userSpaceOnUse%22%20color-interpolation-filters%3D%22sRGB%22%3E%3CfeGaussianBlur%20stdDeviation%3D%223.89034%22%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%22ag_fav_f1%22%20x%3D%2228.7524%22%20y%3D%22-32.0333%22%20width%3D%22135.477%22%20height%3D%22134.313%22%20filterUnits%3D%22userSpaceOnUse%22%20color-interpolation-filters%3D%22sRGB%22%3E%3CfeGaussianBlur%20stdDeviation%3D%2218.8078%22%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%22ag_fav_f2%22%20x%3D%22-62.2884%22%20y%3D%22-21.9253%22%20width%3D%22142.637%22%20height%3D%22127.18%22%20filterUnits%3D%22userSpaceOnUse%22%20color-interpolation-filters%3D%22sRGB%22%3E%3CfeGaussianBlur%20stdDeviation%3D%2215.9884%22%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%22ag_fav_f3%22%20x%3D%22-52.5697%22%20y%3D%22-20.8346%22%20width%3D%22127.582%22%20height%3D%22127.452%22%20filterUnits%3D%22userSpaceOnUse%22%20color-interpolation-filters%3D%22sRGB%22%3E%3CfeGaussianBlur%20stdDeviation%3D%2215.9884%22%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%22ag_fav_f4%22%20x%3D%2217.3619%22%20y%3D%2245.4646%22%20width%3D%22116.786%22%20height%3D%22118.715%22%20filterUnits%3D%22userSpaceOnUse%22%20color-interpolation-filters%3D%22sRGB%22%3E%3CfeGaussianBlur%20stdDeviation%3D%2215.1937%22%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%22ag_fav_f5%22%20x%3D%22-7.44765%22%20y%3D%22-60.4737%22%20width%3D%22125.303%22%20height%3D%22122.858%22%20filterUnits%3D%22userSpaceOnUse%22%20color-interpolation-filters%3D%22sRGB%22%3E%3CfeGaussianBlur%20stdDeviation%3D%2213.7698%22%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%22ag_fav_f6%22%20x%3D%22-27.7086%22%20y%3D%2213.3597%22%20width%3D%22157.119%22%20height%3D%22162.029%22%20filterUnits%3D%22userSpaceOnUse%22%20color-interpolation-filters%3D%22sRGB%22%3E%3CfeGaussianBlur%20stdDeviation%3D%2212.297%22%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%22ag_fav_f7%22%20x%3D%2250.4638%22%20y%3D%2216.981%22%20width%3D%2287.3973%22%20height%3D%2283.7738%22%20filterUnits%3D%22userSpaceOnUse%22%20color-interpolation-filters%3D%22sRGB%22%3E%3CfeGaussianBlur%20stdDeviation%3D%2211.0036%22%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%22ag_fav_f8%22%20x%3D%2234.2604%22%20y%3D%22-28.457%22%20width%3D%22116.701%22%20height%3D%22104.506%22%20filterUnits%3D%22userSpaceOnUse%22%20color-interpolation-filters%3D%22sRGB%22%3E%3CfeGaussianBlur%20stdDeviation%3D%229.29385%22%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%22ag_fav_f9%22%20x%3D%22-15.1522%22%20y%3D%22-15.9493%22%20width%3D%2277.2941%22%20height%3D%2291.076%22%20filterUnits%3D%22userSpaceOnUse%22%20color-interpolation-filters%3D%22sRGB%22%3E%3CfeGaussianBlur%20stdDeviation%3D%2211.5027%22%2F%3E%3C%2Ffilter%3E%3C%2Fdefs%3E%3C%2Fsvg%3E" width="16" height="16" style="display:block;flex-shrink:0;" alt="" />',
+    '<img src="data:image/svg+xml,%3Csvg%20width%3D%2216%22%20height%3D%2216%22%20viewBox%3D%220%200%20136%20136%22%20fill%3D%22none%22%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%3E%3Cg%20transform%3D%22translate(12%2010)%22%3E%3Cpath%20d%3D%22M89.6992%2093.695C94.3659%2097.195%20101.366%2094.8617%2094.9492%2088.445C75.6992%2069.7783%2079.7825%2018.445%2055.8659%2018.445C31.9492%2018.445%2036.0325%2069.7783%2016.7825%2088.445C9.78251%2095.445%2017.3658%2097.195%2022.0325%2093.695C40.1159%2081.445%2038.9492%2059.8617%2055.8659%2059.8617C72.7825%2059.8617%2071.6159%2081.445%2089.6992%2093.695Z%22%20fill%3D%22%233186FF%22%2F%3E%3Cmask%20id%3D%22ag_fav_m%22%20style%3D%22mask-type%3Aalpha%22%20maskUnits%3D%22userSpaceOnUse%22%20x%3D%2213%22%20y%3D%2218%22%20width%3D%2285%22%20height%3D%2278%22%3E%3Cpath%20d%3D%22M89.6992%2093.695C94.3659%2097.195%20101.366%2094.8617%2094.9492%2088.445C75.6992%2069.7783%2079.7825%2018.445%2055.8659%2018.445C31.9492%2018.445%2036.0325%2069.7783%2016.7825%2088.445C9.78251%2095.445%2017.3658%2097.195%2022.0325%2093.695C40.1159%2081.445%2038.9492%2059.8617%2055.8659%2059.8617C72.7825%2059.8617%2071.6159%2081.445%2089.6992%2093.695Z%22%20fill%3D%22black%22%2F%3E%3C%2Fmask%3E%3Cg%20mask%3D%22url(%23ag_fav_m)%22%3E%3Cg%20filter%3D%22url(%23ag_fav_f0)%22%3E%3Cellipse%20cx%3D%2222.7873%22%20cy%3D%2226.8098%22%20rx%3D%2222.7873%22%20ry%3D%2226.8098%22%20transform%3D%22matrix(-0.112784%200.99362%20-0.99362%20-0.112781%2066.2473%20-15.5344)%22%20fill%3D%22%23FFE432%22%2F%3E%3C%2Fg%3E%3Cg%20filter%3D%22url(%23ag_fav_f1)%22%3E%3Cellipse%20cx%3D%2296.491%22%20cy%3D%2235.1231%22%20rx%3D%2229.5007%22%20ry%3D%2230.1492%22%20transform%3D%22rotate(76.9243%2096.491%2035.1231)%22%20fill%3D%22%23FC413D%22%2F%3E%3C%2Fg%3E%3Cg%20filter%3D%22url(%23ag_fav_f2)%22%3E%3Cellipse%20cx%3D%229.02988%22%20cy%3D%2241.6647%22%20rx%3D%2230.832%22%20ry%3D%2239.9417%22%20transform%3D%22rotate(74.1257%209.02988%2041.6647)%22%20fill%3D%22%2300B95C%22%2F%3E%3C%2Fg%3E%3Cg%20filter%3D%22url(%23ag_fav_f3)%22%3E%3Cellipse%20cx%3D%2211.2212%22%20cy%3D%2242.8915%22%20rx%3D%2230.22%22%20ry%3D%2233.2695%22%20transform%3D%22rotate(45.6065%2011.2212%2042.8915)%22%20fill%3D%22%2300B95C%22%2F%3E%3C%2Fg%3E%3Cg%20filter%3D%22url(%23ag_fav_f4)%22%3E%3Cellipse%20cx%3D%2275.7546%22%20cy%3D%22104.822%22%20rx%3D%2229.0177%22%20ry%3D%2227.943%22%20transform%3D%22rotate(76.9243%2075.7546%20104.822)%22%20fill%3D%22%233186FF%22%2F%3E%3C%2Fg%3E%3Cg%20filter%3D%22url(%23ag_fav_f5)%22%3E%3Cellipse%20cx%3D%2233.5661%22%20cy%3D%2235.4043%22%20rx%3D%2233.5661%22%20ry%3D%2235.4043%22%20transform%3D%22matrix(-0.409539%200.912293%20-0.912294%20-0.409537%20101.25%20-15.1674)%22%20fill%3D%22%23FBBC04%22%2F%3E%3C%2Fg%3E%3Cg%20filter%3D%22url(%23ag_fav_f6)%22%3E%3Cpath%20d%3D%22M2.56802%20149.695C-15.8116%20142.48%2015.5987%2083.1163%2023.4093%2063.2203C31.22%2043.3244%2052.4514%2033.0447%2070.831%2040.26C89.2107%2047.4753%20110.996%2087.2162%20103.185%20107.112C95.3742%20127.008%2020.9477%20156.91%202.56802%20149.695Z%22%20fill%3D%22%233186FF%22%2F%3E%3C%2Fg%3E%3Cg%20filter%3D%22url(%23ag_fav_f7)%22%3E%3Cpath%20d%3D%22M113.934%2075.8079C109.013%2081.5509%2096.1782%2081.3676%2088.8819%2077.5236C80.5269%2073.1217%2079.6443%2064.1135%2084.5651%2058.3705C89.4859%2052.6275%2099.5142%2042.5435%20107.186%2049.1165C114.858%2055.6896%20118.855%2070.0649%20113.934%2075.8079Z%22%20fill%3D%22%23FC413D%22%2F%3E%3C%2Fg%3E%3C%2Fg%3E%3C%2Fg%3E%3Cdefs%3E%3Cfilter%20id%3D%22ag_fav_f0%22%20x%3D%22-41.1583%22%20y%3D%22-43.1646%22%20width%3D%2295.4413%22%20height%3D%2288.0191%22%20filterUnits%3D%22userSpaceOnUse%22%20color-interpolation-filters%3D%22sRGB%22%3E%3CfeFlood%20flood-opacity%3D%220%22%20result%3D%22BackgroundImageFix%22%2F%3E%3CfeBlend%20mode%3D%22normal%22%20in%3D%22SourceGraphic%22%20in2%3D%22BackgroundImageFix%22%20result%3D%22shape%22%2F%3E%3CfeGaussianBlur%20stdDeviation%3D%2210.5%22%20result%3D%22effect1_foregroundBlur%22%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%22ag_fav_f1%22%20x%3D%2222.2756%22%20y%3D%22-37.3385%22%20width%3D%22146.517%22%20height%3D%22145.69%22%20filterUnits%3D%22userSpaceOnUse%22%20color-interpolation-filters%3D%22sRGB%22%3E%3CfeFlood%20flood-opacity%3D%220%22%20result%3D%22BackgroundImageFix%22%2F%3E%3CfeBlend%20mode%3D%22normal%22%20in%3D%22SourceGraphic%22%20in2%3D%22BackgroundImageFix%22%20result%3D%22shape%22%2F%3E%3CfeGaussianBlur%20stdDeviation%3D%2221.5%22%20result%3D%22effect1_foregroundBlur%22%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%22ag_fav_f2%22%20x%3D%22-65.5056%22%20y%3D%22-24.2877%22%20width%3D%22156.989%22%20height%3D%22143.658%22%20filterUnits%3D%22userSpaceOnUse%22%20color-interpolation-filters%3D%22sRGB%22%3E%3CfeFlood%20flood-opacity%3D%220%22%20result%3D%22BackgroundImageFix%22%2F%3E%3CfeBlend%20mode%3D%22normal%22%20in%3D%22SourceGraphic%22%20in2%3D%22BackgroundImageFix%22%20result%3D%22shape%22%2F%3E%3CfeGaussianBlur%20stdDeviation%3D%2219.5%22%20result%3D%22effect1_foregroundBlur%22%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%22ag_fav_f3%22%20x%3D%22-59.8981%22%20y%3D%22-28.0132%22%20width%3D%22151.148%22%20height%3D%22151.028%22%20filterUnits%3D%22userSpaceOnUse%22%20color-interpolation-filters%3D%22sRGB%22%3E%3CfeFlood%20flood-opacity%3D%220%22%20result%3D%22BackgroundImageFix%22%2F%3E%3CfeBlend%20mode%3D%22normal%22%20in%3D%22SourceGraphic%22%20in2%3D%22BackgroundImageFix%22%20result%3D%22shape%22%2F%3E%3CfeGaussianBlur%20stdDeviation%3D%2222%22%20result%3D%22effect1_foregroundBlur%22%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%22ag_fav_f4%22%20x%3D%2216.6956%22%20y%3D%2242.7351%22%20width%3D%22120.068%22%20height%3D%22121.849%22%20filterUnits%3D%22userSpaceOnUse%22%20color-interpolation-filters%3D%22sRGB%22%3E%3CfeFlood%20flood-opacity%3D%220%22%20result%3D%22BackgroundImageFix%22%2F%3E%3CfeBlend%20mode%3D%22normal%22%20in%3D%22SourceGraphic%22%20in2%3D%22BackgroundImageFix%22%20result%3D%22shape%22%2F%3E%3CfeGaussianBlur%20stdDeviation%3D%2216%22%20result%3D%22effect1_foregroundBlur%22%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%22ag_fav_f5%22%20x%3D%22-17.2799%22%20y%3D%22-65.4301%22%20width%3D%22146.53%22%20height%3D%22145.657%22%20filterUnits%3D%22userSpaceOnUse%22%20color-interpolation-filters%3D%22sRGB%22%3E%3CfeFlood%20flood-opacity%3D%220%22%20result%3D%22BackgroundImageFix%22%2F%3E%3CfeBlend%20mode%3D%22normal%22%20in%3D%22SourceGraphic%22%20in2%3D%22BackgroundImageFix%22%20result%3D%22shape%22%2F%3E%3CfeGaussianBlur%20stdDeviation%3D%2219%22%20result%3D%22effect1_foregroundBlur%22%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%22ag_fav_f6%22%20x%3D%22-27.0811%22%20y%3D%2212.5675%22%20width%3D%22156.915%22%20height%3D%22163.949%22%20filterUnits%3D%22userSpaceOnUse%22%20color-interpolation-filters%3D%22sRGB%22%3E%3CfeFlood%20flood-opacity%3D%220%22%20result%3D%22BackgroundImageFix%22%2F%3E%3CfeBlend%20mode%3D%22normal%22%20in%3D%22SourceGraphic%22%20in2%3D%22BackgroundImageFix%22%20result%3D%22shape%22%2F%3E%3CfeGaussianBlur%20stdDeviation%3D%2212.5%22%20result%3D%22effect1_foregroundBlur%22%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%22ag_fav_f7%22%20x%3D%2266.2249%22%20y%3D%2232.1605%22%20width%3D%2265.1711%22%20height%3D%2263.1642%22%20filterUnits%3D%22userSpaceOnUse%22%20color-interpolation-filters%3D%22sRGB%22%3E%3CfeFlood%20flood-opacity%3D%220%22%20result%3D%22BackgroundImageFix%22%2F%3E%3CfeBlend%20mode%3D%22normal%22%20in%3D%22SourceGraphic%22%20in2%3D%22BackgroundImageFix%22%20result%3D%22shape%22%2F%3E%3CfeGaussianBlur%20stdDeviation%3D%227.5%22%20result%3D%22effect1_foregroundBlur%22%2F%3E%3C%2Ffilter%3E%3C%2Fdefs%3E%3C%2Fsvg%3E" width="16" height="16" style="display:block;flex-shrink:0;" alt="" />',
   copilot:
     '<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" xmlns="http://www.w3.org/2000/svg"><path d="M7.998 15.035c-4.562 0-7.873-2.914-7.998-3.749V9.338c.085-.628.677-1.686 1.588-2.065.013-.07.024-.143.036-.218.029-.183.06-.384.126-.612-.201-.508-.254-1.084-.254-1.656 0-.87.128-1.769.693-2.484.579-.733 1.494-1.124 2.724-1.261 1.206-.134 2.262.034 2.944.765.05.053.096.108.139.165.044-.057.094-.112.143-.165.682-.731 1.738-.899 2.944-.765 1.23.137 2.145.528 2.724 1.261.566.715.693 1.614.693 2.484 0 .572-.053 1.148-.254 1.656.066.228.098.429.126.612.012.076.024.148.037.218.924.385 1.522 1.471 1.591 2.095v1.872c0 .766-3.351 3.795-8.002 3.795Zm0-1.485c2.28 0 4.584-1.11 5.002-1.433V7.862l-.023-.116c-.49.21-1.075.291-1.727.291-1.146 0-2.059-.327-2.71-.991A3.222 3.222 0 0 1 8 6.303a3.24 3.24 0 0 1-.544.743c-.65.664-1.563.991-2.71.991-.652 0-1.236-.081-1.727-.291l-.023.116v4.255c.419.323 2.722 1.433 5.002 1.433ZM6.762 2.83c-.193-.206-.637-.413-1.682-.297-1.019.113-1.479.404-1.713.7-.247.312-.369.789-.369 1.554 0 .793.129 1.171.308 1.371.162.181.519.379 1.442.379.853 0 1.339-.235 1.638-.54.315-.322.527-.827.617-1.553.117-.935-.037-1.395-.241-1.614Zm4.155-.297c-1.044-.116-1.488.091-1.681.297-.204.219-.359.679-.242 1.614.091.726.303 1.231.618 1.553.299.305.784.54 1.638.54.922 0 1.28-.198 1.442-.379.179-.2.308-.578.308-1.371 0-.765-.123-1.242-.37-1.554-.233-.296-.693-.587-1.713-.7Z"/><path d="M6.25 9.037a.75.75 0 0 1 .75.75v1.501a.75.75 0 0 1-1.5 0V9.787a.75.75 0 0 1 .75-.75Zm4.25.75v1.501a.75.75 0 0 1-1.5 0V9.787a.75.75 0 0 1 1.5 0Z"/></svg>',
   gemini:
@@ -108,63 +116,96 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
       : initialModels[0]?.id ?? ''
   let modelsLoading = false
   let chatBusy = false
+  let activeJobId: string | null = null
+  let messages: ChatMessage[] = []
+  let expanded = false
 
   const dock = document.createElement('div')
   dock.className = 'chat-dock'
   dock.innerHTML = `
-    <div class="chat-activity" id="chat-activity">
-      <div class="chat-activity-head">
-        <span style="display:inline-flex;align-items:center;gap:7px;min-width:0;">
-          <span class="chat-spinner" id="chat-head-spinner"></span>
-          <span id="chat-status-text" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
-        </span>
-        <span style="display:inline-flex;align-items:center;gap:4px;flex-shrink:0;">
-          <button class="icon-btn-sm" id="chat-stop-btn" title="Stop" style="display:none;color:#ef4444;font-size:11px;width:auto;padding:0 5px;">Stop</button>
-          <button class="icon-btn-sm" id="chat-toggle-log" title="Expand / Collapse log">▾</button>
-          <button class="icon-btn-sm" id="chat-status-close" title="Dismiss">×</button>
-        </span>
+    <div class="chat-card" id="chat-card">
+      <div class="chat-handle-row" id="chat-handle-row" title="Expand / collapse session history">
+        <div class="chat-handle-pill"></div>
       </div>
-      <div class="chat-activity-log" id="chat-activity-log"></div>
-    </div>
-    <div class="chat-box">
-      <textarea class="chat-input" id="chat-input" rows="1" placeholder="Ask anything, describe a design or edit (@selected supported)..."></textarea>
-      <div class="chat-bar">
-        <div class="chat-bar-left">
-          <button class="icon-btn-sm" id="chat-attach-btn" title="Mention selected node (@selected)">+</button>
-        </div>
-        <div class="chat-bar-right">
-          <div class="chat-pill-wrap">
-            <button class="chat-pill-btn" id="chat-picker-btn" title="Select Agent & Model">
-              <span id="chat-picker-icon" style="display:inline-flex;align-items:center;"></span>
-              <span id="chat-picker-label"></span>
-              <span style="opacity:0.6;">⌄</span>
-            </button>
-            <div class="chat-popover right agent-model-popover" id="chat-picker-popover"></div>
+      <div class="chat-history" id="chat-history"></div>
+      <div class="chat-live-bar" id="chat-live-bar">
+        <span style="display:inline-flex;align-items:center;gap:7px;min-width:0;">
+          <span class="chat-spinner visible"></span>
+          <span id="chat-live-text" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
+        </span>
+        <button class="icon-btn-sm" id="chat-stop-btn" title="Stop" style="color:#ef4444;font-size:11px;width:auto;padding:0 6px;">Stop</button>
+      </div>
+      <div class="chat-input-shell">
+        <textarea class="chat-input" id="chat-input" rows="1" placeholder="Ask anything, describe a design or edit (@selected supported)..."></textarea>
+        <div class="chat-bar">
+          <div class="chat-bar-left">
+            <button class="icon-btn-sm" id="chat-attach-btn" title="Mention selected node (@selected)">+</button>
           </div>
-          <span class="chat-spinner" id="chat-spinner"></span>
-          <button class="chat-send-btn" id="chat-send" title="Send (Enter)">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
-          </button>
+          <div class="chat-bar-right">
+            <div class="chat-pill-wrap">
+              <button class="chat-pill-btn" id="chat-picker-btn" title="Select Agent & Model">
+                <span id="chat-picker-icon" style="display:inline-flex;align-items:center;"></span>
+                <span id="chat-picker-label"></span>
+                <span style="opacity:0.6;">⌄</span>
+              </button>
+              <div class="chat-popover right agent-model-popover" id="chat-picker-popover"></div>
+            </div>
+            <button class="chat-send-btn" id="chat-send" title="Send (Enter)">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
+            </button>
+          </div>
         </div>
       </div>
     </div>
   `
   options.mount.appendChild(dock)
 
+  const chatCard = dock.querySelector('#chat-card') as HTMLElement
+  const chatHandleRow = dock.querySelector('#chat-handle-row') as HTMLElement
+  const chatHistoryEl = dock.querySelector('#chat-history') as HTMLElement
+  const chatLiveBar = dock.querySelector('#chat-live-bar') as HTMLElement
+  const chatLiveText = dock.querySelector('#chat-live-text') as HTMLElement
+  const chatStopBtn = dock.querySelector('#chat-stop-btn') as HTMLButtonElement
   const chatInput = dock.querySelector('#chat-input') as HTMLTextAreaElement
   const chatPickerBtn = dock.querySelector('#chat-picker-btn') as HTMLButtonElement
   const chatPickerIcon = dock.querySelector('#chat-picker-icon') as HTMLElement
   const chatPickerLabel = dock.querySelector('#chat-picker-label') as HTMLElement
   const chatPickerPopover = dock.querySelector('#chat-picker-popover') as HTMLElement
   const chatSend = dock.querySelector('#chat-send') as HTMLButtonElement
-  const chatSpinner = dock.querySelector('#chat-spinner') as HTMLElement
-  const chatActivity = dock.querySelector('#chat-activity') as HTMLElement
-  const chatHeadSpinner = dock.querySelector('#chat-head-spinner') as HTMLElement
-  const chatActivityLog = dock.querySelector('#chat-activity-log') as HTMLElement
-  const chatStopBtn = dock.querySelector('#chat-stop-btn') as HTMLButtonElement
-  const chatToggleLog = dock.querySelector('#chat-toggle-log') as HTMLButtonElement
-  const chatStatusText = dock.querySelector('#chat-status-text') as HTMLElement
-  let activeJobId: string | null = null
+
+  const getChatStorageKey = () => `orca-pen-dev:chat:${options.getDocKey()}`
+
+  const saveChatSession = () => {
+    try {
+      localStorage.setItem(
+        getChatStorageKey(),
+        JSON.stringify({
+          messages: messages.slice(-40),
+          expanded,
+          activeJobId
+        })
+      )
+    } catch {}
+  }
+
+  const renderHistory = () => {
+    chatCard.classList.toggle('expanded', expanded && messages.length > 0)
+    chatHistoryEl.innerHTML = ''
+    for (const msg of messages) {
+      const div = document.createElement('div')
+      div.className = `chat-msg ${msg.role}`
+      div.textContent = msg.text
+      chatHistoryEl.appendChild(div)
+    }
+    chatHistoryEl.scrollTop = chatHistoryEl.scrollHeight
+  }
+
+  const addMessage = (role: ChatMessage['role'], text: string) => {
+    messages.push({ role, text, ts: Date.now() })
+    if (messages.length > 40) messages.shift()
+    saveChatSession()
+    renderHistory()
+  }
 
   const syncEffortFromModel = (modelId: string) => {
     const m = modelId.match(/-(low|medium|high|xhigh)$/)
@@ -212,6 +253,7 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
         const list = AGENT_MODELS[agentId]
         if (list.length > 0 && !list.some((m) => m.id === selectedModel)) {
           selectedModel = list[0].id
+          syncEffortFromModel(selectedModel)
           options.onStateChange?.()
         } else if (list.length === 0) {
           selectedModel = ''
@@ -246,11 +288,9 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
     }
     const hideTip = () => tooltip.classList.remove('visible')
 
-    // Left vertical agent icon rail (installed CLI agents only)
     const rail = document.createElement('div')
     rail.className = 'agent-rail'
-    const installedAgents = cliAgents.filter((a) => a.installed)
-    for (const agent of installedAgents) {
+    for (const agent of cliAgents.filter((a) => a.installed)) {
       const btn = document.createElement('button')
       btn.className = 'agent-rail-btn' + (agent.id === selectedAgentId ? ' active' : '')
       btn.innerHTML = AGENT_SVGS[agent.id] ?? agent.bin.slice(0, 2)
@@ -267,6 +307,7 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
         selectedAgentId = agent.id
         const models = AGENT_MODELS[agent.id] ?? []
         selectedModel = models[0]?.id ?? ''
+        syncEffortFromModel(selectedModel)
         renderPickerButton()
         renderPickerPopover()
         options.onStateChange?.()
@@ -276,7 +317,6 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
     }
     chatPickerPopover.appendChild(rail)
 
-    // Right column: Agent title + mode toggle, search, model list, effort bar
     const rightCol = document.createElement('div')
     rightCol.className = 'agent-right-col'
 
@@ -287,7 +327,6 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
     const modeChip = document.createElement('button')
     modeChip.className = 'mode-chip'
     modeChip.textContent = executionMode === 'terminal' ? 'Terminal' : 'Canvas'
-    modeChip.title = 'Switch between Canvas (.pen) and Orca Terminal handoff'
     modeChip.onclick = () => {
       executionMode = executionMode === 'canvas' ? 'terminal' : 'canvas'
       renderPickerButton()
@@ -319,14 +358,14 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
     const renderItems = (query: string) => {
       listEl.innerHTML = ''
       if (modelsLoading) {
-        listEl.innerHTML = `<div style="flex:1;display:flex;align-items:center;justify-content:center;gap:8px;padding:24px 10px;font-size:12px;opacity:0.65;"><span class="chat-spinner visible"></span><span>Loading models…</span></div>`
+        listEl.innerHTML = `<div style="flex:1;display:flex;align-items:center;justify-content:center;gap:8px;padding:24px 10px;font-size:12.5px;opacity:0.65;"><span class="chat-spinner visible"></span><span>Loading models…</span></div>`
         return
       }
       const q = query.trim().toLowerCase()
       const filtered = q ? allGroups.filter((g) => g.baseName.toLowerCase().includes(q)) : allGroups
       if (filtered.length === 0) {
         const errText = AGENT_MODEL_ERRORS[selectedAgentId]
-        listEl.innerHTML = `<div style="padding:18px 10px;font-size:12px;opacity:0.6;text-align:center;">${errText ? errText.slice(0, 120) : 'No available models'}</div>`
+        listEl.innerHTML = `<div style="padding:18px 10px;font-size:12.5px;opacity:0.6;text-align:center;">${errText ? errText.slice(0, 120) : 'No available models'}</div>`
         return
       }
       const activeGroup = getActiveGroup()
@@ -339,6 +378,7 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
         btn.innerHTML = `<span>${g.baseName}</span><span>${isActive ? '✓' : ''}</span>`
         btn.onclick = () => {
           selectedModel = resolvedId
+          syncEffortFromModel(selectedModel)
           renderPickerButton()
           chatPickerPopover.classList.remove('open')
           options.onStateChange?.()
@@ -383,6 +423,20 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
     chatSend.disabled = chatBusy
   }
 
+  const setRunningUi = (running: boolean, text = '') => {
+    chatBusy = running
+    chatLiveBar.classList.toggle('visible', running)
+    if (text) chatLiveText.textContent = text
+    updateChatSendState()
+  }
+
+  chatHandleRow.addEventListener('click', () => {
+    if (messages.length === 0) return
+    expanded = !expanded
+    saveChatSession()
+    renderHistory()
+  })
+
   chatInput.addEventListener('input', () => {
     chatInput.style.height = 'auto'
     chatInput.style.height = `${Math.min(110, chatInput.scrollHeight)}px`
@@ -400,7 +454,7 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
           cliAgents = installed
           if (!cliAgents.some((a) => a.id === selectedAgentId)) {
             selectedAgentId = cliAgents[0].id
-            selectedModel = (AGENT_MODELS[selectedAgentId] ?? [])[0]?.id ?? ''
+            selectedModel = ''
           }
           if (prevIds !== nextIds) {
             renderPickerButton()
@@ -437,43 +491,20 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
     updateChatSendState()
   })
 
-  dock.querySelector('#chat-status-close')!.addEventListener('click', () => {
-    chatActivity.classList.remove('visible')
-  })
-
-  chatToggleLog.addEventListener('click', () => {
-    const min = chatActivity.classList.toggle('minimized')
-    chatToggleLog.textContent = min ? '▸' : '▾'
-  })
-
   chatStopBtn.addEventListener('click', async () => {
     if (!activeJobId) return
     const id = activeJobId
     activeJobId = null
     await orca.plugin.request('pen.cancelGenerate', { jobId: id }).catch(() => {})
-    chatBusy = false
-    chatSpinner.classList.remove('visible')
-    chatHeadSpinner.classList.remove('visible')
-    chatStopBtn.style.display = 'none'
-    chatStatusText.textContent = 'Stopped'
-    updateChatSendState()
+    setRunningUi(false)
+    addMessage('error', 'Cancelled generation.')
+    saveChatSession()
   })
-
-  const appendLog = (line: string) => {
-    const row = document.createElement('div')
-    row.textContent = line
-    chatActivityLog.appendChild(row)
-    while (chatActivityLog.children.length > 40) {
-      chatActivityLog.firstChild?.remove()
-    }
-    chatActivityLog.scrollTop = chatActivityLog.scrollHeight
-  }
 
   orca.plugin.on('pen.jobProgress', (payload) => {
     const data = payload as { jobId?: string; line?: string }
     if (!activeJobId || data?.jobId !== activeJobId || !data.line) return
-    chatStatusText.textContent = data.line
-    appendLog(data.line)
+    chatLiveText.textContent = data.line
   })
 
   orca.plugin.on('pen.jobDocument', (payload) => {
@@ -482,80 +513,83 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
     const parsed = parsePenDocument(data.documentJson)
     if (parsed.ok) {
       options.onApplyDocument(parsed.doc)
-      appendLog('✓ Live canvas updated')
     }
   })
 
   orca.plugin.on('pen.jobDone', (payload) => {
-    const data = payload as { jobId?: string; ok?: boolean; documentJson?: string; error?: string }
+    const data = payload as { jobId?: string; ok?: boolean; documentJson?: string; summary?: string; error?: string }
     if (!activeJobId || data?.jobId !== activeJobId) return
     activeJobId = null
-    chatBusy = false
-    chatSpinner.classList.remove('visible')
-    chatHeadSpinner.classList.remove('visible')
-    chatStopBtn.style.display = 'none'
-    updateChatSendState()
+    setRunningUi(false)
 
     if (!data.ok || !data.documentJson) {
-      chatStatusText.textContent = `Error: ${data?.error ?? 'Generation failed'}`
-      appendLog(`✗ ${data?.error ?? 'Generation failed'}`)
+      addMessage('error', data?.error ?? 'Generation failed')
+      saveChatSession()
       return
     }
     const parsed = parsePenDocument(data.documentJson)
     if (!parsed.ok) {
-      chatStatusText.textContent = `Invalid .pen output: ${parsed.error}`
+      addMessage('error', `Invalid .pen output: ${parsed.error}`)
+      saveChatSession()
       return
     }
-    chatInput.value = ''
-    chatInput.style.height = 'auto'
     options.onApplyDocument(parsed.doc)
-    chatStatusText.textContent = `✓ Done (${selectedModel})`
-    appendLog(`✓ Completed (${selectedModel})`)
+    addMessage('assistant', data.summary || `Updated canvas (${selectedModel}).`)
+    expanded = true
+    saveChatSession()
+    renderHistory()
   })
+
+  const buildSessionPrompt = (rawPrompt: string): string => {
+    const recent = messages
+      .filter((m) => m.role !== 'error')
+      .slice(-6)
+      .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.text}`)
+      .join('\n')
+    const selNode = options.getSelectedNode()
+    const selInfo = selNode
+      ? `\n\n(Selected node: id="${selNode.id}", name="${selNode.name ?? ''}", type="${selNode.type}")`
+      : ''
+    return recent ? `Previous session context:\n${recent}\n\nCurrent request: ${rawPrompt}${selInfo}` : `${rawPrompt}${selInfo}`
+  }
 
   const sendChatPrompt = async () => {
     const rawPrompt = chatInput.value.trim()
     if (!rawPrompt || chatBusy || options.isReadOnly()) return
 
     const agent = getActiveAgent()
-    const selNode = options.getSelectedNode()
-    const prompt = selNode
-      ? `${rawPrompt}\n\n(Selected node: id="${selNode.id}", name="${selNode.name ?? ''}", type="${selNode.type}")`
-      : rawPrompt
+    const prompt = buildSessionPrompt(rawPrompt)
+    addMessage('user', rawPrompt)
+    chatInput.value = ''
+    chatInput.style.height = 'auto'
 
-    chatBusy = true
-    chatActivityLog.innerHTML = ''
-    chatActivity.classList.remove('minimized')
-    chatToggleLog.textContent = '▾'
-    chatSpinner.classList.add('visible')
-    chatHeadSpinner.classList.add('visible')
-    chatActivity.classList.add('visible')
-    updateChatSendState()
-
-    try {
-      if (executionMode === 'terminal') {
-        chatStatusText.textContent = `Handoff to ${agent.label} terminal…`
+    if (executionMode === 'terminal') {
+      setRunningUi(true, `Handing off to ${agent.label} terminal…`)
+      try {
         const res = (await orca.plugin.request('pen.launchTerminalAgent', {
           agent: agent.bin,
           prompt
         })) as { ok: boolean; error?: string }
-        chatBusy = false
-        chatSpinner.classList.remove('visible')
-        chatHeadSpinner.classList.remove('visible')
-        updateChatSendState()
+        setRunningUi(false)
         if (!res?.ok) {
-          chatStatusText.textContent = `Error: ${res?.error ?? 'Failed to launch terminal agent'}`
+          addMessage('error', res?.error ?? 'Failed to launch terminal agent')
           return
         }
-        chatInput.value = ''
-        chatInput.style.height = 'auto'
-        chatStatusText.textContent = `✓ Handed off to ${agent.label} terminal`
-        return
+        addMessage('assistant', `Handed off to ${agent.label} terminal.`)
+        expanded = true
+        saveChatSession()
+        renderHistory()
+      } catch (err) {
+        setRunningUi(false)
+        addMessage('error', err instanceof Error ? err.message : String(err))
       }
+      return
+    }
 
-      chatStatusText.textContent = `Starting ${agent.label} (${selectedModel})…`
-      appendLog(`→ ${rawPrompt}`)
+    setRunningUi(true, `Starting ${agent.label} (${selectedModel})…`)
+    try {
       const res = (await orca.plugin.request('pen.startGenerate', {
+        docKey: options.getDocKey(),
         prompt,
         agentId: agent.id,
         provider: agent.penAgent,
@@ -564,23 +598,75 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
       })) as { ok: boolean; jobId?: string; error?: string }
 
       if (!res?.ok || !res.jobId) {
-        chatBusy = false
-        chatSpinner.classList.remove('visible')
-        chatHeadSpinner.classList.remove('visible')
-        updateChatSendState()
-        chatStatusText.textContent = `Error: ${res?.error ?? 'Failed to start'}`
+        setRunningUi(false)
+        addMessage('error', res?.error ?? 'Failed to start generation')
         return
       }
       activeJobId = res.jobId
-      chatStopBtn.style.display = 'inline-flex'
+      saveChatSession()
     } catch (err) {
-      chatBusy = false
-      chatSpinner.classList.remove('visible')
-      chatHeadSpinner.classList.remove('visible')
-      chatStopBtn.style.display = 'none'
-      updateChatSendState()
-      chatStatusText.textContent = `Error: ${err instanceof Error ? err.message : String(err)}`
+      setRunningUi(false)
+      addMessage('error', err instanceof Error ? err.message : String(err))
     }
+  }
+
+  const syncSession = () => {
+    try {
+      const raw = localStorage.getItem(getChatStorageKey())
+      if (raw) {
+        const st = JSON.parse(raw) as { messages?: ChatMessage[]; expanded?: boolean; activeJobId?: string | null }
+        messages = Array.isArray(st.messages) ? st.messages : []
+        expanded = Boolean(st.expanded)
+        activeJobId = st.activeJobId ?? null
+      } else {
+        messages = []
+        expanded = false
+        activeJobId = null
+      }
+    } catch {}
+    renderHistory()
+
+    // Re-attach or collect finished job from worker after tab switch
+    void (async () => {
+      try {
+        const res = (await orca.plugin.request('pen.getJobState', { docKey: options.getDocKey() })) as {
+          job?: {
+            jobId: string
+            status: 'running' | 'done' | 'error'
+            logs: string[]
+            documentJson?: string
+            summary?: string
+            error?: string
+          } | null
+        }
+        const job = res?.job
+        if (!job) {
+          setRunningUi(false)
+          return
+        }
+        if (job.status === 'running') {
+          activeJobId = job.jobId
+          setRunningUi(true, job.logs[job.logs.length - 1] ?? 'Running…')
+          if (job.documentJson) {
+            const parsed = parsePenDocument(job.documentJson)
+            if (parsed.ok) options.onApplyDocument(parsed.doc)
+          }
+        } else if (activeJobId === job.jobId) {
+          activeJobId = null
+          setRunningUi(false)
+          if (job.status === 'done' && job.documentJson) {
+            const parsed = parsePenDocument(job.documentJson)
+            if (parsed.ok) options.onApplyDocument(parsed.doc)
+            addMessage('assistant', job.summary || 'Updated canvas.')
+            expanded = true
+          } else if (job.status === 'error') {
+            addMessage('error', job.error ?? 'Generation failed')
+          }
+          saveChatSession()
+          renderHistory()
+        }
+      } catch {}
+    })()
   }
 
   chatSend.addEventListener('click', () => void sendChatPrompt())
@@ -598,6 +684,7 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
   })()
 
   return {
-    getState: () => ({ agentId: selectedAgentId, model: selectedModel, effort: selectedEffort, executionMode })
+    getState: () => ({ agentId: selectedAgentId, model: selectedModel, effort: selectedEffort, executionMode }),
+    syncSession
   }
 }

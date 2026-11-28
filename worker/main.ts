@@ -6,12 +6,27 @@ import { join } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 
 interface GenerateInput {
+  docKey: string
   prompt: string
   agentId: string
   provider: string
   model: string
   documentJson: string
 }
+
+interface JobRecord {
+  jobId: string
+  docKey: string
+  status: 'running' | 'done' | 'error'
+  logs: string[]
+  documentJson?: string
+  summary?: string
+  error?: string
+  child?: ChildProcess
+}
+
+const jobsById = new Map<string, JobRecord>()
+const latestJobByDoc = new Map<string, string>()
 
 export interface ModelOption {
   id: string
@@ -56,7 +71,7 @@ const FALLBACK_MODELS: Record<string, ModelOption[]> = {
   ]
 }
 
-const activeJobs = new Map<string, ChildProcess>()
+const activeJobs = jobsById // alias kept minimal
 
 async function findBinary(bin: string): Promise<string | null> {
   for (const dir of SEARCH_PATH.split(':')) {
@@ -197,11 +212,32 @@ export default function activate(orca: OrcaWorkerApi) {
     return { models: FALLBACK_MODELS[agentId] ?? [] }
   })
 
+  orca.panels.handle('pen.getJobState', async (rawInput) => {
+    const docKey = (rawInput as { docKey?: string })?.docKey
+    if (!docKey) return { job: null }
+    const jobId = latestJobByDoc.get(docKey)
+    if (!jobId) return { job: null }
+    const job = jobsById.get(jobId)
+    if (!job) return { job: null }
+    return {
+      job: {
+        jobId: job.jobId,
+        status: job.status,
+        logs: job.logs.slice(-30),
+        documentJson: job.documentJson,
+        summary: job.summary,
+        error: job.error
+      }
+    }
+  })
+
   orca.panels.handle('pen.cancelGenerate', async (rawInput) => {
     const jobId = (rawInput as { jobId?: string })?.jobId
-    if (jobId && activeJobs.has(jobId)) {
-      activeJobs.get(jobId)!.kill('SIGTERM')
-      activeJobs.delete(jobId)
+    const job = jobId ? jobsById.get(jobId) : undefined
+    if (job?.child) {
+      job.child.kill('SIGTERM')
+      job.status = 'error'
+      job.error = 'Cancelled'
       return { cancelled: true }
     }
     return { cancelled: false }
@@ -213,6 +249,7 @@ export default function activate(orca: OrcaWorkerApi) {
       return { ok: false, error: 'Prompt is empty' }
     }
 
+    const docKey = input.docKey || 'default'
     const jobId = `job-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
     const dir = await mkdtemp(join(tmpdir(), 'orca-pen-'))
     const filePath = join(dir, 'design.pen')
@@ -247,22 +284,36 @@ export default function activate(orca: OrcaWorkerApi) {
       else if (input.provider) args.push('--agent', input.provider)
     }
 
+    const record: JobRecord = {
+      jobId,
+      docKey,
+      status: 'running',
+      logs: [`Starting ${input.agentId} (${input.model || 'default'})…`]
+    }
+    jobsById.set(jobId, record)
+    latestJobByDoc.set(docKey, jobId)
+
     // Run asynchronously and stream progress + live file changes to the editor frame
     void (async () => {
       let lastContent = initialJson
       let lastOutput = ''
+      const stdoutChunks: string[] = []
       const child = spawn(bin, args, { env: { ...process.env, PATH: SEARCH_PATH }, stdio: ['ignore', 'pipe', 'pipe'] })
-      activeJobs.set(jobId, child)
+      record.child = child
 
       const postProgress = (line: string) => {
         const clean = stripAnsi(line).trim()
         if (!clean) return
         lastOutput = clean
-        orca.panels.post('pen.jobProgress', { jobId, line: clean.slice(0, 240) })
+        record.logs.push(clean.slice(0, 240))
+        if (record.logs.length > 40) record.logs.shift()
+        orca.panels.post('pen.jobProgress', { jobId, docKey, line: clean.slice(0, 240) })
       }
 
       child.stdout?.on('data', (d) => {
-        for (const l of String(d).split('\n')) {
+        const s = String(d)
+        stdoutChunks.push(s)
+        for (const l of s.split('\n')) {
           if (l.trim()) postProgress(l)
         }
       })
@@ -277,9 +328,10 @@ export default function activate(orca: OrcaWorkerApi) {
         try {
           const cur = await readFile(filePath, 'utf8')
           if (cur !== lastContent) {
-            JSON.parse(cur) // ensure valid JSON before pushing
+            JSON.parse(cur)
             lastContent = cur
-            orca.panels.post('pen.jobDocument', { jobId, documentJson: cur })
+            record.documentJson = cur
+            orca.panels.post('pen.jobDocument', { jobId, docKey, documentJson: cur })
             postProgress('Updated canvas preview…')
           }
         } catch {}
@@ -287,31 +339,33 @@ export default function activate(orca: OrcaWorkerApi) {
 
       child.on('error', async (err) => {
         clearInterval(watcher)
-        activeJobs.delete(jobId)
-        orca.panels.post('pen.jobDone', { jobId, ok: false, error: err.message })
+        record.status = 'error'
+        record.error = err.message
+        record.child = undefined
+        orca.panels.post('pen.jobDone', { jobId, docKey, ok: false, error: err.message })
         await rm(dir, { recursive: true, force: true }).catch(() => {})
       })
 
       child.on('close', async (code) => {
         clearInterval(watcher)
-        activeJobs.delete(jobId)
+        record.child = undefined
         try {
           const finalDoc = await readFile(filePath, 'utf8')
+          const summary = stripAnsi(stdoutChunks.join('')).trim().slice(-1200) || `Updated canvas with ${input.model || input.agentId}.`
           if (code === 0 || finalDoc !== initialJson) {
-            orca.panels.post('pen.jobDone', { jobId, ok: true, documentJson: finalDoc })
+            record.status = 'done'
+            record.documentJson = finalDoc
+            record.summary = summary
+            orca.panels.post('pen.jobDone', { jobId, docKey, ok: true, documentJson: finalDoc, summary })
           } else {
-            orca.panels.post('pen.jobDone', {
-              jobId,
-              ok: false,
-              error: lastOutput || `${bin} exited with code ${code}`
-            })
+            record.status = 'error'
+            record.error = lastOutput || `${bin} exited with code ${code}`
+            orca.panels.post('pen.jobDone', { jobId, docKey, ok: false, error: record.error })
           }
         } catch (err) {
-          orca.panels.post('pen.jobDone', {
-            jobId,
-            ok: false,
-            error: lastOutput || (err instanceof Error ? err.message : 'Failed to read output')
-          })
+          record.status = 'error'
+          record.error = lastOutput || (err instanceof Error ? err.message : 'Failed to read output')
+          orca.panels.post('pen.jobDone', { jobId, docKey, ok: false, error: record.error })
         } finally {
           await rm(dir, { recursive: true, force: true }).catch(() => {})
         }

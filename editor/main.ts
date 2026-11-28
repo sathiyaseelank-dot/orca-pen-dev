@@ -362,23 +362,70 @@ style.textContent = `
     font-size: 12px; z-index: 40; box-shadow: 0 4px 12px rgba(0,0,0,0.3);
   }
 
-  /* Bottom floating AI chat box */
+  /* Bottom floating AI chat card (expandable like Image #1) */
   .chat-dock {
     position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%);
-    width: min(620px, calc(100% - 620px)); min-width: 340px;
-    z-index: 25; display: flex; flex-direction: column; gap: 6px;
+    width: min(560px, calc(100% - 620px)); min-width: 340px;
+    z-index: 25; display: flex; flex-direction: column;
     pointer-events: none;
   }
-  .chat-box {
+  .chat-card {
     pointer-events: auto;
     font-family: 'Calibri', 'Carlito', 'Segoe UI', system-ui, sans-serif;
     background: var(--orca-card, #ffffff);
     color: var(--orca-card-foreground, #18181b);
     border: 1px solid var(--orca-border, rgba(0,0,0,0.1));
-    border-radius: 16px;
-    box-shadow: 0 6px 26px rgba(0,0,0,0.1), 0 1px 4px rgba(0,0,0,0.06);
-    padding: 10px 12px 8px;
+    border-radius: 20px;
+    box-shadow: 0 8px 32px rgba(0,0,0,0.12), 0 1px 4px rgba(0,0,0,0.06);
+    padding: 6px 10px 8px;
     display: flex; flex-direction: column; gap: 6px;
+  }
+  .chat-handle-row {
+    display: flex; align-items: center; justify-content: center; gap: 8px;
+    cursor: pointer; padding: 2px 0 4px; position: relative;
+  }
+  .chat-handle-pill {
+    width: 36px; height: 4px; border-radius: 999px;
+    background: var(--orca-border, rgba(128,128,128,0.35));
+    transition: background 0.15s, width 0.15s;
+  }
+  .chat-handle-row:hover .chat-handle-pill {
+    width: 48px; background: var(--orca-muted-foreground, #71717a);
+  }
+  .chat-history {
+    display: none; flex-direction: column; gap: 10px;
+    max-height: 300px; overflow-y: auto; padding: 4px 4px 6px;
+  }
+  .chat-card.expanded .chat-history { display: flex; }
+  .chat-msg {
+    font-size: 13.5px; line-height: 1.5; word-break: break-word;
+  }
+  .chat-msg.user {
+    align-self: flex-end; max-width: 82%;
+    background: var(--orca-muted, #f4f4f5); color: var(--orca-foreground, #18181b);
+    padding: 8px 13px; border-radius: 16px;
+  }
+  .chat-msg.assistant {
+    align-self: flex-start; max-width: 94%;
+    color: var(--orca-foreground, #18181b); padding: 2px 4px;
+    white-space: pre-wrap;
+  }
+  .chat-msg.error {
+    align-self: flex-start; max-width: 94%;
+    color: #ef4444; background: rgba(239,68,68,0.08);
+    padding: 7px 11px; border-radius: 12px; font-size: 12.5px;
+  }
+  .chat-live-bar {
+    display: none; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 5px 10px; border-radius: 10px;
+    background: var(--orca-muted, rgba(128,128,128,0.08));
+    font-size: 12px; color: var(--orca-muted-foreground, #52525b);
+  }
+  .chat-live-bar.visible { display: flex; }
+  .chat-input-shell {
+    background: var(--orca-muted, rgba(128,128,128,0.07));
+    border-radius: 16px; padding: 8px 10px 6px;
+    display: flex; flex-direction: column; gap: 4px;
   }
   .chat-input {
     width: 100%; border: none; background: transparent; outline: none; resize: none;
@@ -2124,6 +2171,7 @@ function loadFromText(text: string, isInitialLoad = false) {
 restoreUiState()
 chatBox = createChatBox({
   mount: app,
+  getDocKey: () => getDocStateKey(currentDoc),
   getDocument: () => currentDoc,
   getSelectedNode: () => (selectedId ? findNodeById(currentDoc.children, selectedId) : null),
   isReadOnly: () => Boolean(session?.readOnly),
@@ -2134,5 +2182,6 @@ chatBox = createChatBox({
 applyTransform()
 session = await start()
 loadFromText(session.value, true)
+chatBox.syncSession()
 session.onReplace((value) => loadFromText(value, false))
 orca.on('theme', () => renderAll())
