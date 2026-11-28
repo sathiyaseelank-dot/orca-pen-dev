@@ -513,13 +513,7 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
 
   renderPickerButton()
   void (async () => {
-    try {
-      const res = (await orca.plugin.request('pen.listAgents')) as { agents?: CliAgentInfo[] }
-      if (res?.agents?.length) {
-        cliAgents = res.agents
-        renderPickerButton()
-      }
-    } catch {}
+    await refreshInstalledAgents()
     await refreshModelsForAgent(selectedAgentId)
   })()
 
