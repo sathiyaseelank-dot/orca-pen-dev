@@ -112,9 +112,19 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
   const dock = document.createElement('div')
   dock.className = 'chat-dock'
   dock.innerHTML = `
-    <div class="chat-status" id="chat-status">
-      <span id="chat-status-text"></span>
-      <button class="icon-btn-sm" id="chat-status-close" title="Dismiss" style="width:16px;height:16px;">×</button>
+    <div class="chat-activity" id="chat-activity">
+      <div class="chat-activity-head">
+        <span style="display:inline-flex;align-items:center;gap:7px;min-width:0;">
+          <span class="chat-spinner" id="chat-head-spinner"></span>
+          <span id="chat-status-text" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
+        </span>
+        <span style="display:inline-flex;align-items:center;gap:4px;flex-shrink:0;">
+          <button class="icon-btn-sm" id="chat-stop-btn" title="Stop" style="display:none;color:#ef4444;font-size:11px;width:auto;padding:0 5px;">Stop</button>
+          <button class="icon-btn-sm" id="chat-toggle-log" title="Expand / Collapse log">▾</button>
+          <button class="icon-btn-sm" id="chat-status-close" title="Dismiss">×</button>
+        </span>
+      </div>
+      <div class="chat-activity-log" id="chat-activity-log"></div>
     </div>
     <div class="chat-box">
       <textarea class="chat-input" id="chat-input" rows="1" placeholder="Ask anything, describe a design or edit (@selected supported)..."></textarea>
@@ -148,8 +158,19 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
   const chatPickerPopover = dock.querySelector('#chat-picker-popover') as HTMLElement
   const chatSend = dock.querySelector('#chat-send') as HTMLButtonElement
   const chatSpinner = dock.querySelector('#chat-spinner') as HTMLElement
-  const chatStatus = dock.querySelector('#chat-status') as HTMLElement
+  const chatActivity = dock.querySelector('#chat-activity') as HTMLElement
+  const chatHeadSpinner = dock.querySelector('#chat-head-spinner') as HTMLElement
+  const chatActivityLog = dock.querySelector('#chat-activity-log') as HTMLElement
+  const chatStopBtn = dock.querySelector('#chat-stop-btn') as HTMLButtonElement
+  const chatToggleLog = dock.querySelector('#chat-toggle-log') as HTMLButtonElement
   const chatStatusText = dock.querySelector('#chat-status-text') as HTMLElement
+  let activeJobId: string | null = null
+
+  const syncEffortFromModel = (modelId: string) => {
+    const m = modelId.match(/-(low|medium|high|xhigh)$/)
+    if (m) selectedEffort = m[1] as EffortLevel
+  }
+  syncEffortFromModel(selectedModel)
 
   const getActiveAgent = (): CliAgentInfo => cliAgents.find((a) => a.id === selectedAgentId) ?? cliAgents[0]
 
@@ -417,7 +438,79 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
   })
 
   dock.querySelector('#chat-status-close')!.addEventListener('click', () => {
-    chatStatus.classList.remove('visible')
+    chatActivity.classList.remove('visible')
+  })
+
+  chatToggleLog.addEventListener('click', () => {
+    const min = chatActivity.classList.toggle('minimized')
+    chatToggleLog.textContent = min ? '▸' : '▾'
+  })
+
+  chatStopBtn.addEventListener('click', async () => {
+    if (!activeJobId) return
+    const id = activeJobId
+    activeJobId = null
+    await orca.plugin.request('pen.cancelGenerate', { jobId: id }).catch(() => {})
+    chatBusy = false
+    chatSpinner.classList.remove('visible')
+    chatHeadSpinner.classList.remove('visible')
+    chatStopBtn.style.display = 'none'
+    chatStatusText.textContent = 'Stopped'
+    updateChatSendState()
+  })
+
+  const appendLog = (line: string) => {
+    const row = document.createElement('div')
+    row.textContent = line
+    chatActivityLog.appendChild(row)
+    while (chatActivityLog.children.length > 40) {
+      chatActivityLog.firstChild?.remove()
+    }
+    chatActivityLog.scrollTop = chatActivityLog.scrollHeight
+  }
+
+  orca.plugin.on('pen.jobProgress', (payload) => {
+    const data = payload as { jobId?: string; line?: string }
+    if (!activeJobId || data?.jobId !== activeJobId || !data.line) return
+    chatStatusText.textContent = data.line
+    appendLog(data.line)
+  })
+
+  orca.plugin.on('pen.jobDocument', (payload) => {
+    const data = payload as { jobId?: string; documentJson?: string }
+    if (!activeJobId || data?.jobId !== activeJobId || !data.documentJson) return
+    const parsed = parsePenDocument(data.documentJson)
+    if (parsed.ok) {
+      options.onApplyDocument(parsed.doc)
+      appendLog('✓ Live canvas updated')
+    }
+  })
+
+  orca.plugin.on('pen.jobDone', (payload) => {
+    const data = payload as { jobId?: string; ok?: boolean; documentJson?: string; error?: string }
+    if (!activeJobId || data?.jobId !== activeJobId) return
+    activeJobId = null
+    chatBusy = false
+    chatSpinner.classList.remove('visible')
+    chatHeadSpinner.classList.remove('visible')
+    chatStopBtn.style.display = 'none'
+    updateChatSendState()
+
+    if (!data.ok || !data.documentJson) {
+      chatStatusText.textContent = `Error: ${data?.error ?? 'Generation failed'}`
+      appendLog(`✗ ${data?.error ?? 'Generation failed'}`)
+      return
+    }
+    const parsed = parsePenDocument(data.documentJson)
+    if (!parsed.ok) {
+      chatStatusText.textContent = `Invalid .pen output: ${parsed.error}`
+      return
+    }
+    chatInput.value = ''
+    chatInput.style.height = 'auto'
+    options.onApplyDocument(parsed.doc)
+    chatStatusText.textContent = `✓ Done (${selectedModel})`
+    appendLog(`✓ Completed (${selectedModel})`)
   })
 
   const sendChatPrompt = async () => {
@@ -431,20 +524,25 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
       : rawPrompt
 
     chatBusy = true
+    chatActivityLog.innerHTML = ''
+    chatActivity.classList.remove('minimized')
+    chatToggleLog.textContent = '▾'
     chatSpinner.classList.add('visible')
-    chatStatusText.textContent =
-      executionMode === 'terminal'
-        ? `Handoff to ${agent.label} terminal…`
-        : `Generating with ${agent.label} (${selectedModel})…`
-    chatStatus.classList.add('visible')
+    chatHeadSpinner.classList.add('visible')
+    chatActivity.classList.add('visible')
     updateChatSendState()
 
     try {
       if (executionMode === 'terminal') {
+        chatStatusText.textContent = `Handoff to ${agent.label} terminal…`
         const res = (await orca.plugin.request('pen.launchTerminalAgent', {
           agent: agent.bin,
           prompt
         })) as { ok: boolean; error?: string }
+        chatBusy = false
+        chatSpinner.classList.remove('visible')
+        chatHeadSpinner.classList.remove('visible')
+        updateChatSendState()
         if (!res?.ok) {
           chatStatusText.textContent = `Error: ${res?.error ?? 'Failed to launch terminal agent'}`
           return
@@ -455,37 +553,33 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
         return
       }
 
-      const res = (await orca.plugin.request(
-        'pen.generate',
-        {
-          prompt,
-          agentId: agent.id,
-          provider: agent.penAgent,
-          model: selectedModel,
-          documentJson: serializePenDocument(options.getDocument())
-        },
-        { timeoutMs: 180_000 }
-      )) as { ok: boolean; documentJson?: string; error?: string }
+      chatStatusText.textContent = `Starting ${agent.label} (${selectedModel})…`
+      appendLog(`→ ${rawPrompt}`)
+      const res = (await orca.plugin.request('pen.startGenerate', {
+        prompt,
+        agentId: agent.id,
+        provider: agent.penAgent,
+        model: selectedModel,
+        documentJson: serializePenDocument(options.getDocument())
+      })) as { ok: boolean; jobId?: string; error?: string }
 
-      if (!res?.ok || !res.documentJson) {
-        chatStatusText.textContent = `Error: ${res?.error ?? 'Generation failed'}`
+      if (!res?.ok || !res.jobId) {
+        chatBusy = false
+        chatSpinner.classList.remove('visible')
+        chatHeadSpinner.classList.remove('visible')
+        updateChatSendState()
+        chatStatusText.textContent = `Error: ${res?.error ?? 'Failed to start'}`
         return
       }
-      const parsed = parsePenDocument(res.documentJson)
-      if (!parsed.ok) {
-        chatStatusText.textContent = `Invalid .pen output: ${parsed.error}`
-        return
-      }
-      chatInput.value = ''
-      chatInput.style.height = 'auto'
-      options.onApplyDocument(parsed.doc)
-      chatStatusText.textContent = `✓ Updated canvas (${selectedModel})`
+      activeJobId = res.jobId
+      chatStopBtn.style.display = 'inline-flex'
     } catch (err) {
-      chatStatusText.textContent = `Error: ${err instanceof Error ? err.message : String(err)}`
-    } finally {
       chatBusy = false
       chatSpinner.classList.remove('visible')
+      chatHeadSpinner.classList.remove('visible')
+      chatStopBtn.style.display = 'none'
       updateChatSendState()
+      chatStatusText.textContent = `Error: ${err instanceof Error ? err.message : String(err)}`
     }
   }
 

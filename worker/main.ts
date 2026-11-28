@@ -1,5 +1,5 @@
-import { spawn } from 'node:child_process'
-import { access, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { spawn, type ChildProcess } from 'node:child_process'
+import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -44,50 +44,19 @@ const CLI_AGENTS = [
 ]
 
 const FALLBACK_MODELS: Record<string, ModelOption[]> = {
-  agy: [
-    { id: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)' },
-    { id: 'gemini-4-hydrogen-xhigh', label: 'Gemini 4 Hydrogen (XHigh)' },
-    { id: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)' },
-    { id: 'gemini-4-hydrogen-low', label: 'Gemini 4 Hydrogen (Low)' },
-    { id: 'gemini-3.8-flash-high', label: 'Gemini 3.8 Flash (High)' },
-    { id: 'gemini-3.8-flash-medium', label: 'Gemini 3.8 Flash (Medium)' },
-    { id: 'gemini-3.8-flash-low', label: 'Gemini 3.8 Flash (Low)' },
-    { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6 (Thinking)' },
-    { id: 'claude-opus-4-6-thinking', label: 'Claude Opus 4.6 (Thinking)' },
-    { id: 'gpt-oss-120b-medium', label: 'GPT-OSS 120B (Medium)' }
-  ],
-  claude: [
-    { id: 'claude-opus-5-5', label: 'claude-opus-5-5 (default)' },
-    { id: 'claude-sonnet-5-5', label: 'claude-sonnet-5-5' },
-    { id: 'claude-opus-4-7', label: 'claude-opus-4-7' },
-    { id: 'claude-sonnet-4-6', label: 'claude-sonnet-4-6' },
-    { id: 'claude-haiku-5-5', label: 'claude-haiku-5-5' },
-    { id: 'claude-fable-5-2', label: 'claude-fable-5-2' }
-  ],
-  codex: [
-    { id: 'gpt-6.1-terra', label: 'gpt-6.1-terra (default)' },
-    { id: 'gpt-6.2-astra', label: 'gpt-6.2-astra' },
-    { id: 'gpt-6.1-sol', label: 'gpt-6.1-sol' },
-    { id: 'gpt-5.5', label: 'gpt-5.5' }
-  ],
-  gemini: [
-    { id: 'gemini-3.5-pro', label: 'gemini-3.5-pro' },
-    { id: 'gemini-3.5-flash', label: 'gemini-3.5-flash' }
-  ],
   copilot: [
     { id: 'claude-sonnet-4.5', label: 'claude-sonnet-4.5' },
+    { id: 'gpt-5.2', label: 'gpt-5.2' },
     { id: 'gpt-5', label: 'gpt-5' },
     { id: 'gemini-2.5-pro', label: 'gemini-2.5-pro' }
-  ],
-  opencode: [
-    { id: 'anthropic/claude-sonnet-4.5', label: 'anthropic/claude-sonnet-4.5' },
-    { id: 'openai/gpt-5', label: 'openai/gpt-5' }
   ],
   cursor: [
     { id: 'claude-4-sonnet', label: 'claude-4-sonnet' },
     { id: 'gpt-5', label: 'gpt-5' }
   ]
 }
+
+const activeJobs = new Map<string, ChildProcess>()
 
 async function findBinary(bin: string): Promise<string | null> {
   for (const dir of SEARCH_PATH.split(':')) {
@@ -98,11 +67,10 @@ async function findBinary(bin: string): Promise<string | null> {
       return full
     } catch {}
   }
-  // Also check Orca's managed agent runtimes: ~/.config/orca/agent-runtimes/<bin>/<version>/<bin>
   const runtimeDir = join(HOME, '.config/orca/agent-runtimes', bin)
   try {
-    const versions = (await readdir(runtimeDir)).sort().reverse()
-    for (const ver of versions) {
+    const versions = (await import('node:fs/promises')).readdir(runtimeDir)
+    for (const ver of (await versions).sort().reverse()) {
       const full = join(runtimeDir, ver, bin)
       try {
         await access(full, constants.X_OK)
@@ -111,6 +79,10 @@ async function findBinary(bin: string): Promise<string | null> {
     }
   } catch {}
   return null
+}
+
+function stripAnsi(s: string): string {
+  return s.replace(/\x1B\[[0-9;]*[A-Za-z]/g, '').replace(/\r/g, '\n')
 }
 
 function runCmd(bin: string, args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
@@ -131,10 +103,6 @@ function runCmd(bin: string, args: string[]): Promise<{ code: number; stdout: st
       resolve({ code: code ?? 1, stdout, stderr })
     })
   })
-}
-
-function stripAnsi(s: string): string {
-  return s.replace(/\x1B\[[0-9;]*[A-Za-z]/g, '').replace(/\r/g, '\n')
 }
 
 function buildPenDesignPrompt(filePath: string, userPrompt: string): string {
@@ -229,63 +197,127 @@ export default function activate(orca: OrcaWorkerApi) {
     return { models: FALLBACK_MODELS[agentId] ?? [] }
   })
 
-  orca.panels.handle('pen.generate', async (rawInput) => {
+  orca.panels.handle('pen.cancelGenerate', async (rawInput) => {
+    const jobId = (rawInput as { jobId?: string })?.jobId
+    if (jobId && activeJobs.has(jobId)) {
+      activeJobs.get(jobId)!.kill('SIGTERM')
+      activeJobs.delete(jobId)
+      return { cancelled: true }
+    }
+    return { cancelled: false }
+  })
+
+  orca.panels.handle('pen.startGenerate', async (rawInput) => {
     const input = rawInput as GenerateInput
     if (!input?.prompt?.trim()) {
       return { ok: false, error: 'Prompt is empty' }
     }
 
+    const jobId = `job-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
     const dir = await mkdtemp(join(tmpdir(), 'orca-pen-'))
     const filePath = join(dir, 'design.pen')
-    try {
-      await writeFile(filePath, input.documentJson || '{"version":"2.25","children":[]}', 'utf8')
+    const initialJson = input.documentJson || '{"version":"2.25","children":[]}'
+    await writeFile(filePath, initialJson, 'utf8')
 
-      if (input.agentId === 'agy') {
-        const bin = (await findBinary('agy')) ?? 'agy'
-        const agyPrompt = buildPenDesignPrompt(filePath, input.prompt)
-        const args = ['--dangerously-skip-permissions', '--model', input.model || 'gemini-4-hydrogen-medium', '--print', agyPrompt]
-        const res = await runCmd(bin, args)
-        if (res.code !== 0) {
-          return { ok: false, error: (res.stderr || res.stdout || `agy exited with code ${res.code}`).trim().slice(0, 600) }
-        }
-      } else if (input.agentId === 'opencode') {
-        const bin = (await findBinary('opencode')) ?? 'opencode'
-        const msg = buildPenDesignPrompt(filePath, input.prompt)
-        const args = ['run', '--auto', ...(input.model ? ['-m', input.model] : []), msg]
-        const res = await runCmd(bin, args)
-        if (res.code !== 0) {
-          return { ok: false, error: (res.stderr || res.stdout || `opencode exited with code ${res.code}`).trim().slice(0, 600) }
-        }
-      } else if (input.agentId === 'kilo') {
-        const bin = (await findBinary('kilo')) ?? 'kilo'
-        const msg = buildPenDesignPrompt(filePath, input.prompt)
-        const args = ['run', ...(input.model ? ['-m', input.model] : []), msg]
-        const res = await runCmd(bin, args)
-        if (res.code !== 0) {
-          return { ok: false, error: (res.stderr || res.stdout || `kilo exited with code ${res.code}`).trim().slice(0, 600) }
-        }
-      } else if (input.agentId === 'copilot') {
-        const bin = (await findBinary('copilot')) ?? 'copilot'
-        const msg = buildPenDesignPrompt(filePath, input.prompt)
-        const args = ['-p', msg, '--no-ask-user', ...(input.model ? ['--model', input.model] : [])]
-        const res = await runCmd(bin, args)
-        if (res.code !== 0) {
-          return { ok: false, error: (res.stderr || res.stdout || `copilot exited with code ${res.code}`).trim().slice(0, 600) }
-        }
-      } else {
-        const args = ['--in', filePath, '--out', filePath, '--prompt', input.prompt]
-        if (input.model) args.push('--model', input.model)
-        else if (input.provider) args.push('--agent', input.provider)
-        const res = await runCmd('pen', args)
-        if (res.code !== 0) {
-          return { ok: false, error: (res.stderr || res.stdout || `pen exited with code ${res.code}`).trim().slice(0, 600) }
-        }
+    // Resolve command & args
+    let bin = 'pen'
+    let args: string[] = []
+    if (input.agentId === 'agy') {
+      bin = (await findBinary('agy')) ?? 'agy'
+      args = [
+        '--dangerously-skip-permissions',
+        '--model',
+        input.model || 'gemini-4-hydrogen-medium',
+        '--print',
+        buildPenDesignPrompt(filePath, input.prompt)
+      ]
+    } else if (input.agentId === 'opencode') {
+      bin = (await findBinary('opencode')) ?? 'opencode'
+      args = ['run', '--auto', ...(input.model ? ['-m', input.model] : []), buildPenDesignPrompt(filePath, input.prompt)]
+    } else if (input.agentId === 'kilo') {
+      bin = (await findBinary('kilo')) ?? 'kilo'
+      args = ['run', ...(input.model ? ['-m', input.model] : []), buildPenDesignPrompt(filePath, input.prompt)]
+    } else if (input.agentId === 'copilot') {
+      bin = (await findBinary('copilot')) ?? 'copilot'
+      args = ['-p', buildPenDesignPrompt(filePath, input.prompt), '--no-ask-user', ...(input.model ? ['--model', input.model] : [])]
+    } else {
+      bin = (await findBinary('pen')) ?? 'pen'
+      args = ['--in', filePath, '--out', filePath, '--verbose', '--prompt', input.prompt]
+      if (input.model) args.push('--model', input.model)
+      else if (input.provider) args.push('--agent', input.provider)
+    }
+
+    // Run asynchronously and stream progress + live file changes to the editor frame
+    void (async () => {
+      let lastContent = initialJson
+      let lastOutput = ''
+      const child = spawn(bin, args, { env: { ...process.env, PATH: SEARCH_PATH }, stdio: ['ignore', 'pipe', 'pipe'] })
+      activeJobs.set(jobId, child)
+
+      const postProgress = (line: string) => {
+        const clean = stripAnsi(line).trim()
+        if (!clean) return
+        lastOutput = clean
+        orca.panels.post('pen.jobProgress', { jobId, line: clean.slice(0, 240) })
       }
 
-      const updated = await readFile(filePath, 'utf8')
-      return { ok: true, documentJson: updated }
-    } finally {
-      await rm(dir, { recursive: true, force: true }).catch(() => {})
-    }
+      child.stdout?.on('data', (d) => {
+        for (const l of String(d).split('\n')) {
+          if (l.trim()) postProgress(l)
+        }
+      })
+      child.stderr?.on('data', (d) => {
+        for (const l of String(d).split('\n')) {
+          if (l.trim()) postProgress(l)
+        }
+      })
+
+      // Poll design.pen every 900ms for live updates on canvas
+      const watcher = setInterval(async () => {
+        try {
+          const cur = await readFile(filePath, 'utf8')
+          if (cur !== lastContent) {
+            JSON.parse(cur) // ensure valid JSON before pushing
+            lastContent = cur
+            orca.panels.post('pen.jobDocument', { jobId, documentJson: cur })
+            postProgress('Updated canvas preview…')
+          }
+        } catch {}
+      }, 900)
+
+      child.on('error', async (err) => {
+        clearInterval(watcher)
+        activeJobs.delete(jobId)
+        orca.panels.post('pen.jobDone', { jobId, ok: false, error: err.message })
+        await rm(dir, { recursive: true, force: true }).catch(() => {})
+      })
+
+      child.on('close', async (code) => {
+        clearInterval(watcher)
+        activeJobs.delete(jobId)
+        try {
+          const finalDoc = await readFile(filePath, 'utf8')
+          if (code === 0 || finalDoc !== initialJson) {
+            orca.panels.post('pen.jobDone', { jobId, ok: true, documentJson: finalDoc })
+          } else {
+            orca.panels.post('pen.jobDone', {
+              jobId,
+              ok: false,
+              error: lastOutput || `${bin} exited with code ${code}`
+            })
+          }
+        } catch (err) {
+          orca.panels.post('pen.jobDone', {
+            jobId,
+            ok: false,
+            error: lastOutput || (err instanceof Error ? err.message : 'Failed to read output')
+          })
+        } finally {
+          await rm(dir, { recursive: true, force: true }).catch(() => {})
+        }
+      })
+    })()
+
+    return { ok: true, jobId }
   })
 }
