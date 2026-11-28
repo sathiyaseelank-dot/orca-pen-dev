@@ -19,9 +19,11 @@ import { exportStageToSvg, extractPrimaryFillColor, renderDocumentToCanvas } fro
 import { start } from './sync'
 
 type ToolMode = 'select' | 'hand' | 'frame' | 'rectangle' | 'ellipse' | 'text' | 'note'
-type LeftTab = 'layers' | 'variables' | 'components' | 'document'
+type LeftTab = 'layers' | 'variables' | 'components' | 'document' | 'files'
 
 const TOOL_ICONS = {
+  plus: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>',
+  files: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>',
   sidebar: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="3"/><path d="M9 3v18"/></svg>',
   select: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m4 4 7.07 17 2.51-7.39L21 11.07z"/></svg>',
   rectangle: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="16" height="16" x="4" y="4" rx="2"/></svg>',
@@ -686,6 +688,7 @@ app.innerHTML = `
         <button class="tab-icon-btn" data-tab="variables" title="Variables">${TOOL_ICONS.variables}</button>
         <button class="tab-icon-btn" data-tab="components" title="Components">${TOOL_ICONS.components}</button>
         <button class="tab-icon-btn" data-tab="document" title="Document">${TOOL_ICONS.assets}</button>
+        <button class="tab-icon-btn" data-tab="files" title="Recent Files & Templates">${TOOL_ICONS.files}</button>
       </div>
       <div class="left-section-title">
         <span id="left-title">Layers</span>
@@ -1009,9 +1012,16 @@ function renderLeftPanel() {
     layers: 'Layers',
     variables: 'Variables',
     components: 'Components',
-    document: 'Document'
+    document: 'Document',
+    files: 'Recent Files'
   }
   leftTitle.textContent = titles[activeLeftTab]
+
+  if (activeLeftTab === 'files') {
+    layerCount.textContent = ''
+    void renderFilesTab()
+    return
+  }
 
   if (activeLeftTab === 'layers') {
     layerCount.textContent = String(countNodes(currentDoc.children))
@@ -1148,6 +1158,88 @@ function renderLeftPanel() {
       <div>Mode: <b>${session?.readOnly ? 'Read-only' : 'Editable'}</b></div>
     </div>
   `
+}
+
+async function renderFilesTab() {
+  treeList.innerHTML = '<div style="padding:14px;font-size:11px;opacity:0.6;">Loading recent files...</div>'
+  try {
+    const res = (await orca.plugin.request('pen.getRecentFiles')) as {
+      files: Array<{ name: string; path: string; displayPath: string; mtime: number }>
+    }
+    const files = res?.files ?? []
+    treeList.innerHTML = `
+      <div style="padding:6px 0;display:flex;flex-direction:column;gap:2px;">
+        <div class="tree-row" id="editor-btn-new-file" style="cursor:pointer;padding-left:12px;font-weight:500;">
+          <span class="tree-icon" style="color:var(--orca-muted-foreground);">${TOOL_ICONS.plus}</span>
+          <span class="tree-name">New .pen file</span>
+        </div>
+        <div style="margin-top:4px;">
+          ${files.length === 0 ? '<div style="padding:8px 12px;font-size:11px;opacity:0.5;">No recent files</div>' : ''}
+          ${files
+            .map(
+              (f) => `
+            <div class="tree-row editor-file-item" data-path="${f.path}" style="cursor:pointer;padding-left:12px;display:flex;align-items:baseline;gap:6px;">
+              <span class="tree-icon" style="flex-shrink:0;">${TOOL_ICONS.files}</span>
+              <span class="tree-name" style="flex-shrink:0;max-width:110px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${f.name}</span>
+              <span style="font-size:10px;opacity:0.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;">${f.displayPath}</span>
+            </div>
+          `
+            )
+            .join('')}
+        </div>
+        ${
+          files.length > 0
+            ? `
+          <div class="tree-row" id="editor-btn-clear-recent" style="cursor:pointer;padding-left:12px;opacity:0.65;font-size:11px;margin-top:2px;">
+            <span class="tree-name">Clear Recent Files</span>
+          </div>
+        `
+            : ''
+        }
+        <div style="height:1px;background:var(--orca-border,rgba(0,0,0,0.08));margin:8px 12px;"></div>
+        <div style="padding:2px 12px 6px;font-size:10px;font-weight:600;opacity:0.5;text-transform:uppercase;letter-spacing:0.5px;">Templates</div>
+        ${[
+          { id: 'welcome', label: 'Welcome' },
+          { id: 'shadcn', label: 'Shadcn UI' },
+          { id: 'halo', label: 'Halo' },
+          { id: 'lunaris', label: 'Lunaris' },
+          { id: 'nitro', label: 'Nitro' },
+          { id: 'demo', label: 'Demo' }
+        ]
+          .map(
+            (t) => `
+          <div class="tree-row editor-template-item" data-template="${t.id}" style="cursor:pointer;padding-left:12px;">
+            <span class="tree-icon">🎨</span>
+            <span class="tree-name">${t.label}</span>
+          </div>
+        `
+          )
+          .join('')}
+      </div>
+    `
+
+    treeList.querySelector('#editor-btn-new-file')?.addEventListener('click', () => {
+      void orca.plugin.request('pen.newFile')
+    })
+    treeList.querySelector('#editor-btn-clear-recent')?.addEventListener('click', async () => {
+      await orca.plugin.request('pen.clearRecentFiles')
+      void renderFilesTab()
+    })
+    treeList.querySelectorAll('.editor-file-item').forEach((el) => {
+      el.addEventListener('click', () => {
+        const p = (el as HTMLElement).dataset.path
+        if (p) void orca.plugin.request('pen.openFile', { path: p })
+      })
+    })
+    treeList.querySelectorAll('.editor-template-item').forEach((el) => {
+      el.addEventListener('click', () => {
+        const id = (el as HTMLElement).dataset.template
+        if (id) void orca.plugin.request('pen.openTemplate', { templateId: id })
+      })
+    })
+  } catch (err) {
+    treeList.innerHTML = `<div style="padding:14px;font-size:11px;color:var(--orca-destructive,#ef4444);">Failed to load files</div>`
+  }
 }
 
 function renderInspector() {
@@ -2260,3 +2352,8 @@ if (!session.readOnly && !currentDoc.fileToken) {
 chatBox.syncSession()
 session.onReplace((value) => loadFromText(value, false))
 orca.on('theme', () => renderAll())
+try {
+  orca.plugin.on('pen.recentFilesChanged', () => {
+    if (activeLeftTab === 'files') void renderFilesTab()
+  })
+} catch {}

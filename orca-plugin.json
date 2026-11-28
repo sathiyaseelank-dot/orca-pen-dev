@@ -13,6 +13,7 @@
   "pluginApi": 1,
   "capabilities": [
     { "kind": "workspace:read" },
+    { "kind": "workspace:write" },
     { "kind": "agent:launch" }
   ],
   "contributes": {
@@ -27,6 +28,14 @@
         "entry": "editor/main.ts",
         "priority": "default",
         "frame": "isolated"
+      }
+    ],
+    "panels": [
+      {
+        "id": "pen-dev-recent",
+        "title": "PEN.DEV: RECENT FILES",
+        "icon": "file-text",
+        "entry": "editor/recent-panel.ts"
       }
     ],
     "newFiles": [

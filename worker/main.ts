@@ -1,14 +1,23 @@
 import { spawn } from 'node:child_process'
-import { access } from 'node:fs/promises'
-import { constants } from 'node:fs'
+import { access, copyFile, mkdir, readdir, stat, writeFile } from 'node:fs/promises'
+import { constants, existsSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join, relative, resolve } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { fileURLToPath } from 'node:url'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { createChatManager } from './chat'
 
 export interface ModelOption {
   id: string
   label: string
+}
+
+export interface RecentFileItem {
+  name: string
+  path: string
+  displayPath: string
+  mtime: number
 }
 
 const HOME = homedir()
@@ -24,6 +33,100 @@ const SEARCH_PATH = [
 ]
   .filter(Boolean)
   .join(':')
+
+let clearedRecentTimestamp = 0
+const customRecentFiles = new Map<string, number>()
+
+function getTemplatesDir(): string {
+  try {
+    const here = dirname(fileURLToPath(import.meta.url))
+    const candidates = [
+      resolve(here, '../templates'),
+      join(HOME, 'hermes-workspace/orca-pen-dev/templates'),
+      join(process.cwd(), 'templates'),
+      join(process.cwd(), 'orca-pen-dev/templates')
+    ]
+    for (const c of candidates) {
+      if (existsSync(c)) return c
+    }
+  } catch {}
+  return join(HOME, 'hermes-workspace/orca-pen-dev/templates')
+}
+
+async function getRecentFilesList(workspacePath?: string): Promise<RecentFileItem[]> {
+  const items: RecentFileItem[] = []
+  const seenPaths = new Set<string>()
+
+  // 1. ~/.pencil/documents/*/*.pen
+  const pencilDocsDir = join(HOME, '.pencil/documents')
+  try {
+    if (existsSync(pencilDocsDir)) {
+      const dirs = await readdir(pencilDocsDir)
+      for (const d of dirs) {
+        const sub = join(pencilDocsDir, d)
+        try {
+          const files = await readdir(sub)
+          for (const f of files) {
+            if (f.endsWith('.pen')) {
+              const fullPath = join(sub, f)
+              const st = await stat(fullPath)
+              if (st.mtimeMs > clearedRecentTimestamp) {
+                seenPaths.add(fullPath)
+                items.push({
+                  name: f,
+                  path: fullPath,
+                  displayPath: `.../documents/${d.slice(0, 11)}...`,
+                  mtime: st.mtimeMs
+                })
+              }
+            }
+          }
+        } catch {}
+      }
+    }
+  } catch {}
+
+  // 2. Workspace *.pen files
+  if (workspacePath && existsSync(workspacePath)) {
+    try {
+      const wsFiles = await readdir(workspacePath)
+      for (const f of wsFiles) {
+        if (f.endsWith('.pen')) {
+          const fullPath = join(workspacePath, f)
+          if (!seenPaths.has(fullPath)) {
+            try {
+              const st = await stat(fullPath)
+              if (st.mtimeMs > clearedRecentTimestamp) {
+                seenPaths.add(fullPath)
+                items.push({
+                  name: f,
+                  path: fullPath,
+                  displayPath: `./${f}`,
+                  mtime: st.mtimeMs
+                })
+              }
+            } catch {}
+          }
+        }
+      }
+    } catch {}
+  }
+
+  // 3. Custom recorded files
+  for (const [p, mtime] of customRecentFiles.entries()) {
+    if (!seenPaths.has(p) && mtime > clearedRecentTimestamp && existsSync(p)) {
+      items.push({
+        name: basename(p),
+        path: p,
+        displayPath: p.startsWith(HOME) ? p.replace(HOME, '~') : p,
+        mtime
+      })
+    }
+  }
+
+  items.sort((a, b) => b.mtime - a.mtime)
+  return items.slice(0, 30)
+}
 
 const CLI_AGENTS = [
   { id: 'claude', label: 'Claude Code', bin: 'claude', penAgent: 'claude' },
@@ -210,5 +313,149 @@ export default function activate(orca: OrcaWorkerApi) {
   orca.panels.handle('pen.chatAckDoc', async (raw) => {
     const r = raw as { docKey: string; turnId: string }
     return chat.ackDoc(r.docKey, r.turnId)
+  })
+
+  const getActiveWorkspace = async (): Promise<{ workspaceId: string; path?: string } | null> => {
+    try {
+      const ctx = (await orca.host.call('workspace.readContext', {})) as { workspaceId?: string }
+      const wsList = (await orca.host.call('workspace.list', {})) as {
+        workspaces?: Array<{ id: string; path: string }>
+      }
+      if (ctx?.workspaceId) {
+        const ws = wsList?.workspaces?.find((w) => w.id === ctx.workspaceId)
+        return { workspaceId: ctx.workspaceId, path: ws?.path }
+      }
+      if (wsList?.workspaces?.[0]) {
+        return { workspaceId: wsList.workspaces[0].id, path: wsList.workspaces[0].path }
+      }
+    } catch {}
+    return null
+  }
+
+  orca.panels.handle('pen.getRecentFiles', async () => {
+    const ws = await getActiveWorkspace()
+    const files = await getRecentFilesList(ws?.path)
+    return { files }
+  })
+
+  orca.panels.handle('pen.clearRecentFiles', async () => {
+    clearedRecentTimestamp = Date.now()
+    customRecentFiles.clear()
+    orca.panels.post('pen.recentFilesChanged', {})
+    return { ok: true }
+  })
+
+  orca.panels.handle('pen.recordRecentFile', async (raw) => {
+    const { path } = ((raw as { path?: string }) ?? {})
+    if (path) {
+      customRecentFiles.set(path, Date.now())
+      orca.panels.post('pen.recentFilesChanged', {})
+    }
+    return { ok: true }
+  })
+
+  orca.panels.handle('pen.openFile', async (raw) => {
+    const { path } = raw as { path: string }
+    const ws = await getActiveWorkspace()
+    if (!ws) return { ok: false, error: 'No active workspace' }
+
+    let targetPath = path
+    if (ws.path && targetPath.startsWith(ws.path)) {
+      targetPath = relative(ws.path, targetPath)
+    }
+    try {
+      await orca.host.call('editor.open', {
+        workspaceId: ws.workspaceId,
+        path: targetPath
+      })
+    } catch (e) {
+      // Fallback: if relative or absolute failed, try direct path
+      await orca.host.call('editor.open', {
+        workspaceId: ws.workspaceId,
+        path
+      })
+    }
+    customRecentFiles.set(path, Date.now())
+    orca.panels.post('pen.recentFilesChanged', {})
+    return { ok: true }
+  })
+
+  orca.panels.handle('pen.openTemplate', async (raw) => {
+    const { templateId } = raw as { templateId: string }
+    const ws = await getActiveWorkspace()
+    if (!ws) return { ok: false, error: 'No active workspace' }
+
+    const templatesDir = getTemplatesDir()
+    const templateFileName = `pencil-${templateId}.pen`
+    const srcFile = join(templatesDir, templateFileName)
+
+    const destDir = ws.path ?? join(HOME, '.pencil/documents', randomUUID())
+    await mkdir(destDir, { recursive: true })
+    const destFile = join(destDir, templateFileName)
+
+    if (existsSync(srcFile)) {
+      await copyFile(srcFile, destFile)
+    } else {
+      await writeFile(destFile, JSON.stringify({ version: '2.25', children: [] }, null, 2), 'utf8')
+    }
+
+    try {
+      const docUuid = randomUUID()
+      const pDocDir = join(HOME, '.pencil/documents', docUuid)
+      await mkdir(pDocDir, { recursive: true })
+      await copyFile(destFile, join(pDocDir, templateFileName))
+    } catch {}
+
+    const openPath = ws.path ? templateFileName : destFile
+    await orca.host.call('editor.open', {
+      workspaceId: ws.workspaceId,
+      path: openPath
+    })
+
+    customRecentFiles.set(destFile, Date.now())
+    orca.panels.post('pen.recentFilesChanged', {})
+    return { ok: true, path: destFile }
+  })
+
+  orca.panels.handle('pen.newFile', async () => {
+    const ws = await getActiveWorkspace()
+    if (!ws) return { ok: false, error: 'No active workspace' }
+
+    const templatesDir = getTemplatesDir()
+    const emptyFile = join(templatesDir, 'empty.pen')
+
+    const destDir = ws.path ?? join(HOME, '.pencil/documents', randomUUID())
+    await mkdir(destDir, { recursive: true })
+
+    let fileName = 'untitled.pen'
+    let counter = 1
+    while (existsSync(join(destDir, fileName))) {
+      fileName = `untitled-${counter}.pen`
+      counter++
+    }
+    const destFile = join(destDir, fileName)
+
+    if (existsSync(emptyFile)) {
+      await copyFile(emptyFile, destFile)
+    } else {
+      await writeFile(destFile, JSON.stringify({ version: '2.25', children: [] }, null, 2), 'utf8')
+    }
+
+    try {
+      const docUuid = randomUUID()
+      const pDocDir = join(HOME, '.pencil/documents', docUuid)
+      await mkdir(pDocDir, { recursive: true })
+      await copyFile(destFile, join(pDocDir, fileName))
+    } catch {}
+
+    const openPath = ws.path ? fileName : destFile
+    await orca.host.call('editor.open', {
+      workspaceId: ws.workspaceId,
+      path: openPath
+    })
+
+    customRecentFiles.set(destFile, Date.now())
+    orca.panels.post('pen.recentFilesChanged', {})
+    return { ok: true, path: destFile }
   })
 }
