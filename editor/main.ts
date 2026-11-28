@@ -2168,10 +2168,22 @@ function loadFromText(text: string, isInitialLoad = false) {
   }
 }
 
+async function ensureStableDocKey(): Promise<string> {
+  if (!currentDoc.fileToken) {
+    currentDoc = { ...currentDoc, fileToken: genId('doc') }
+    if (session && !session.readOnly) {
+      session.change(serializePenDocument(currentDoc))
+      await session.flush().catch(() => {})
+    }
+  }
+  return getDocStateKey(currentDoc)
+}
+
 restoreUiState()
 chatBox = createChatBox({
   mount: app,
   getDocKey: () => getDocStateKey(currentDoc),
+  ensureDocKey: ensureStableDocKey,
   getDocument: () => currentDoc,
   getSelectedNode: () => (selectedId ? findNodeById(currentDoc.children, selectedId) : null),
   isReadOnly: () => Boolean(session?.readOnly),

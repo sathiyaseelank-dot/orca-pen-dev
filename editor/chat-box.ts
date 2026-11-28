@@ -31,6 +31,7 @@ interface ChatMessage {
 export interface ChatBoxOptions {
   mount: HTMLElement
   getDocKey: () => string
+  ensureDocKey?: () => Promise<string>
   getDocument: () => PenDocument
   getSelectedNode: () => PenNode | null
   isReadOnly: () => boolean
@@ -611,8 +612,9 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
 
     setRunningUi(true, `Starting ${agent.label} (${selectedModel})…`)
     try {
+      const docKey = options.ensureDocKey ? await options.ensureDocKey() : options.getDocKey()
       const res = (await orca.plugin.request('pen.startGenerate', {
-        docKey: options.getDocKey(),
+        docKey,
         prompt,
         agentId: agent.id,
         provider: agent.penAgent,
@@ -648,6 +650,9 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
       }
     } catch {}
     renderHistory()
+    if (activeJobId) {
+      setRunningUi(true, 'Reconnecting to running task…')
+    }
 
     // Re-attach or collect finished job from worker after tab switch
     void (async () => {
@@ -664,12 +669,15 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
         }
         const job = res?.job
         if (!job) {
+          activeJobId = null
           setRunningUi(false)
+          saveChatSession()
           return
         }
         if (job.status === 'running') {
           activeJobId = job.jobId
           setRunningUi(true, job.logs[job.logs.length - 1] ?? 'Running…')
+          saveChatSession()
           if (job.documentJson) {
             const parsed = parsePenDocument(job.documentJson)
             if (parsed.ok) options.onApplyDocument(parsed.doc)

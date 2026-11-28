@@ -123,6 +123,7 @@ function runCmd(bin: string, args: string[]): Promise<{ code: number; stdout: st
 function buildPenDesignPrompt(filePath: string, userPrompt: string): string {
   return [
     `You are designing a UI page in the .pen v2.25 JSON file at: ${filePath}`,
+    `IMPORTANT: Edit ${filePath} directly using your file edit/write tool (e.g. write_to_file or replace_file_content). Do NOT call read_skill, do NOT read ~/.gemini/config/plugins/pen-dev, and do NOT use pen.dev MCP tools.`,
     `Read ${filePath} first, then write the complete updated valid JSON back to ${filePath}.`,
     '',
     '.pen v2.25 schema rules:',
@@ -137,6 +138,18 @@ function buildPenDesignPrompt(filePath: string, userPrompt: string): string {
     '',
     `Design request: ${userPrompt}`
   ].join('\n')
+}
+
+function preserveFileToken(rawJson: string, fileToken?: string): string {
+  if (!fileToken) return rawJson
+  try {
+    const parsed = JSON.parse(rawJson) as Record<string, unknown>
+    if (parsed && typeof parsed === 'object' && !parsed.fileToken) {
+      parsed.fileToken = fileToken
+      return JSON.stringify(parsed, null, 2)
+    }
+  } catch {}
+  return rawJson
 }
 
 export default function activate(orca: OrcaWorkerApi) {
@@ -262,6 +275,11 @@ export default function activate(orca: OrcaWorkerApi) {
     const dir = await mkdtemp(join(tmpdir(), 'orca-pen-'))
     const filePath = join(dir, 'design.pen')
     const initialJson = input.documentJson || '{"version":"2.25","children":[]}'
+    let initialFileToken: string | undefined
+    try {
+      const parsedInit = JSON.parse(initialJson) as { fileToken?: string }
+      if (typeof parsedInit?.fileToken === 'string') initialFileToken = parsedInit.fileToken
+    } catch {}
     await writeFile(filePath, initialJson, 'utf8')
 
     // Resolve command & args
@@ -271,8 +289,13 @@ export default function activate(orca: OrcaWorkerApi) {
       bin = (await findBinary('agy')) ?? 'agy'
       args = [
         '--dangerously-skip-permissions',
+        '--disable-slash-commands',
+        '--add-dir',
+        dir,
         '--model',
         input.model || 'gemini-4-hydrogen-medium',
+        '--output-format',
+        'stream-json',
         '--print',
         buildPenDesignPrompt(filePath, input.prompt)
       ]
@@ -305,8 +328,15 @@ export default function activate(orca: OrcaWorkerApi) {
     void (async () => {
       let lastContent = initialJson
       let lastOutput = ''
+      let agyResponseText = ''
+      let agyErrorText = ''
+      let stdoutLineBuf = ''
       const stdoutChunks: string[] = []
-      const child = spawn(bin, args, { env: { ...process.env, PATH: SEARCH_PATH }, stdio: ['ignore', 'pipe', 'pipe'] })
+      const child = spawn(bin, args, {
+        cwd: dir,
+        env: { ...process.env, PATH: SEARCH_PATH },
+        stdio: ['ignore', 'pipe', 'pipe']
+      })
       record.child = child
 
       const postProgress = (line: string) => {
@@ -318,8 +348,46 @@ export default function activate(orca: OrcaWorkerApi) {
         orca.panels.post('pen.jobProgress', { jobId, docKey, line: clean.slice(0, 240) })
       }
 
+      const handleAgyStreamLine = (line: string) => {
+        const trimmed = line.trim()
+        if (!trimmed) return
+        if (!trimmed.startsWith('{')) {
+          postProgress(trimmed)
+          return
+        }
+        try {
+          const ev = JSON.parse(trimmed) as {
+            event?: string
+            step_update?: { state?: string; step_type?: string; tool_name?: string }
+            result?: { status?: string; response?: string; error?: string }
+          }
+          if (ev.event === 'init') {
+            postProgress(`Antigravity started (${input.model || 'default'})…`)
+          } else if (ev.event === 'step_update' && ev.step_update) {
+            const st = ev.step_update
+            if (st.step_type === 'tool' && st.state === 'ACTIVE' && st.tool_name) {
+              postProgress(`Antigravity: ${st.tool_name}…`)
+            } else if (st.step_type === 'agent_response' && st.state === 'DONE') {
+              postProgress('Antigravity: reasoning…')
+            }
+          } else if (ev.event === 'result' && ev.result) {
+            if (ev.result.response) agyResponseText = ev.result.response
+            if (ev.result.error) agyErrorText = ev.result.error
+          }
+        } catch {
+          postProgress(trimmed)
+        }
+      }
+
       child.stdout?.on('data', (d) => {
         const s = String(d)
+        if (input.agentId === 'agy') {
+          stdoutLineBuf += s
+          const lines = stdoutLineBuf.split('\n')
+          stdoutLineBuf = lines.pop() ?? ''
+          for (const l of lines) handleAgyStreamLine(l)
+          return
+        }
         stdoutChunks.push(s)
         for (const l of s.split('\n')) {
           if (l.trim()) postProgress(l)
@@ -338,8 +406,9 @@ export default function activate(orca: OrcaWorkerApi) {
           if (cur !== lastContent) {
             JSON.parse(cur)
             lastContent = cur
-            record.documentJson = cur
-            orca.panels.post('pen.jobDocument', { jobId, docKey, documentJson: cur })
+            const withToken = preserveFileToken(cur, initialFileToken)
+            record.documentJson = withToken
+            orca.panels.post('pen.jobDocument', { jobId, docKey, documentJson: withToken })
             postProgress('Updated canvas preview…')
           }
         } catch {}
@@ -357,22 +426,30 @@ export default function activate(orca: OrcaWorkerApi) {
       child.on('close', async (code) => {
         clearInterval(watcher)
         record.child = undefined
+        if (input.agentId === 'agy' && stdoutLineBuf.trim()) {
+          handleAgyStreamLine(stdoutLineBuf)
+        }
         try {
-          const finalDoc = await readFile(filePath, 'utf8')
-          const summary = stripAnsi(stdoutChunks.join('')).trim().slice(-1200) || `Updated canvas with ${input.model || input.agentId}.`
-          if (code === 0 || finalDoc !== initialJson) {
+          const finalDocRaw = await readFile(filePath, 'utf8')
+          const finalDoc = preserveFileToken(finalDocRaw, initialFileToken)
+          const rawSummary =
+            input.agentId === 'agy'
+              ? agyResponseText.trim()
+              : stripAnsi(stdoutChunks.join('')).trim()
+          const summary = rawSummary.slice(-1200) || `Updated canvas with ${input.model || input.agentId}.`
+          if (code === 0 || finalDocRaw !== initialJson) {
             record.status = 'done'
             record.documentJson = finalDoc
             record.summary = summary
             orca.panels.post('pen.jobDone', { jobId, docKey, ok: true, documentJson: finalDoc, summary })
           } else {
             record.status = 'error'
-            record.error = lastOutput || `${bin} exited with code ${code}`
+            record.error = agyErrorText || lastOutput || `${bin} exited with code ${code}`
             orca.panels.post('pen.jobDone', { jobId, docKey, ok: false, error: record.error })
           }
         } catch (err) {
           record.status = 'error'
-          record.error = lastOutput || (err instanceof Error ? err.message : 'Failed to read output')
+          record.error = agyErrorText || lastOutput || (err instanceof Error ? err.message : 'Failed to read output')
           orca.panels.post('pen.jobDone', { jobId, docKey, ok: false, error: record.error })
         } finally {
           await rm(dir, { recursive: true, force: true }).catch(() => {})
