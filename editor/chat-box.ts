@@ -82,7 +82,26 @@ const DEFAULT_AGENTS: CliAgentInfo[] = [
   { id: 'copilot', label: 'GitHub Copilot', bin: 'copilot', penAgent: 'copilot', installed: true }
 ]
 
-const AGENT_MODELS: Record<string, ModelOption[]> = {}
+const MODELS_CACHE_STORAGE_KEY = 'orca-pen-dev:models-cache'
+
+function loadCachedModels(): Record<string, ModelOption[]> {
+  try {
+    const raw = localStorage.getItem(MODELS_CACHE_STORAGE_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as Record<string, ModelOption[]>
+    return parsed && typeof parsed === 'object' ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+function saveCachedModels(cache: Record<string, ModelOption[]>) {
+  try {
+    localStorage.setItem(MODELS_CACHE_STORAGE_KEY, JSON.stringify(cache))
+  } catch {}
+}
+
+const AGENT_MODELS: Record<string, ModelOption[]> = loadCachedModels()
 const AGENT_MODEL_ERRORS: Record<string, string> = {}
 
 function groupModels(models: ModelOption[]): GroupedModel[] {
@@ -235,7 +254,7 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
   }
 
   const refreshModelsForAgent = async (agentId: string, force = false) => {
-    if (!force && AGENT_MODELS[agentId]) return
+    if (!force && AGENT_MODELS[agentId]?.length) return
     modelsLoading = true
     delete AGENT_MODEL_ERRORS[agentId]
     if (selectedAgentId === agentId) {
@@ -243,11 +262,15 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
       if (chatPickerPopover.classList.contains('open')) renderPickerPopover()
     }
     try {
-      const res = (await orca.plugin.request('pen.listModels', { agentId })) as {
+      const res = (await orca.plugin.request('pen.listModels', { agentId, force })) as {
         models?: ModelOption[]
         error?: string
       }
-      AGENT_MODELS[agentId] = res?.models ?? []
+      const models = res?.models ?? []
+      AGENT_MODELS[agentId] = models
+      if (models.length > 0) {
+        saveCachedModels(AGENT_MODELS)
+      }
       if (res?.error) AGENT_MODEL_ERRORS[agentId] = res.error
       if (selectedAgentId === agentId) {
         const list = AGENT_MODELS[agentId]
@@ -311,7 +334,7 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
         renderPickerButton()
         renderPickerPopover()
         options.onStateChange?.()
-        await refreshModelsForAgent(agent.id, true)
+        await refreshModelsForAgent(agent.id, false)
       }
       rail.appendChild(btn)
     }
@@ -454,7 +477,7 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
           cliAgents = installed
           if (!cliAgents.some((a) => a.id === selectedAgentId)) {
             selectedAgentId = cliAgents[0].id
-            selectedModel = ''
+            selectedModel = AGENT_MODELS[selectedAgentId]?.[0]?.id ?? ''
           }
           if (prevIds !== nextIds) {
             renderPickerButton()

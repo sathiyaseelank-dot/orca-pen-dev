@@ -164,9 +164,16 @@ export default function activate(orca: OrcaWorkerApi) {
     return { ok: true, terminalId: res.terminalId }
   })
 
+  const cachedModels = new Map<string, ModelOption[]>()
+
   orca.panels.handle('pen.listModels', async (rawInput) => {
-    const input = rawInput as { agentId?: string; provider?: string }
+    const input = rawInput as { agentId?: string; provider?: string; force?: boolean }
     const agentId = input?.agentId || input?.provider || 'claude'
+    if (!input?.force && cachedModels.has(agentId)) {
+      return { models: cachedModels.get(agentId)! }
+    }
+
+    let result: { models: ModelOption[]; error?: string }
 
     if (agentId === 'agy') {
       const bin = (await findBinary('agy')) ?? 'agy'
@@ -177,10 +184,8 @@ export default function activate(orca: OrcaWorkerApi) {
         const m = line.trim().match(/^([a-zA-Z0-9._-]+)\s+(.+)$/)
         if (m) models.push({ id: m[1], label: m[2].trim() })
       }
-      return { models, ...(res.code !== 0 && models.length === 0 ? { error: res.stderr.trim() } : {}) }
-    }
-
-    if (agentId === 'opencode' || agentId === 'kilo') {
+      result = { models, ...(res.code !== 0 && models.length === 0 ? { error: res.stderr.trim() } : {}) }
+    } else if (agentId === 'opencode' || agentId === 'kilo') {
       const bin = (await findBinary(agentId)) ?? agentId
       const res = await runCmd(bin, ['models'])
       const models: ModelOption[] = []
@@ -190,10 +195,8 @@ export default function activate(orca: OrcaWorkerApi) {
           models.push({ id: trimmed, label: trimmed })
         }
       }
-      return { models, ...(res.code !== 0 && models.length === 0 ? { error: (res.stderr || res.stdout).trim() } : {}) }
-    }
-
-    if (agentId === 'claude' || agentId === 'codex' || agentId === 'gemini') {
+      result = { models, ...(res.code !== 0 && models.length === 0 ? { error: (res.stderr || res.stdout).trim() } : {}) }
+    } else if (agentId === 'claude' || agentId === 'codex' || agentId === 'gemini') {
       const penAgent = agentId === 'gemini' ? 'google' : agentId
       const res = await runCmd('pen', ['--list-models', '--agent', penAgent])
       const models: ModelOption[] = []
@@ -206,10 +209,15 @@ export default function activate(orca: OrcaWorkerApi) {
           }
         }
       }
-      return { models, ...(models.length === 0 ? { error: (res.stderr || res.stdout).trim() } : {}) }
+      result = { models, ...(models.length === 0 ? { error: (res.stderr || res.stdout).trim() } : {}) }
+    } else {
+      result = { models: FALLBACK_MODELS[agentId] ?? [] }
     }
 
-    return { models: FALLBACK_MODELS[agentId] ?? [] }
+    if (result.models.length > 0) {
+      cachedModels.set(agentId, result.models)
+    }
+    return result
   })
 
   orca.panels.handle('pen.getJobState', async (rawInput) => {
