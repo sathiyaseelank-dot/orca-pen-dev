@@ -22,10 +22,18 @@ interface GroupedModel {
   fallbackId: string
 }
 
+interface ChatActivityItem {
+  kind: 'tool' | 'reasoning' | 'command' | 'edit' | 'info'
+  label: string
+  detail?: string
+}
+
 interface ChatMessage {
   role: 'user' | 'assistant' | 'error'
   text: string
   ts: number
+  durationMs?: number
+  activities?: ChatActivityItem[]
 }
 
 export interface ChatBoxOptions {
@@ -208,20 +216,120 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
     } catch {}
   }
 
+  const ACTIVITY_ICONS: Record<ChatActivityItem['kind'], string> = {
+    command: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 15 4-4-4-4"/><path d="M13 15h4"/></svg>',
+    tool: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>',
+    edit: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
+    reasoning: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/></svg>',
+    info: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8h.01"/><path d="M11 12h1v4h1"/></svg>'
+  }
+
+  const formatDuration = (ms?: number): string => {
+    if (!ms || ms < 1000) return '1s'
+    const totalSec = Math.round(ms / 1000)
+    const min = Math.floor(totalSec / 60)
+    const sec = totalSec % 60
+    return min > 0 ? `${min}m ${sec}s` : `${sec}s`
+  }
+
+  const summarizeActivities = (acts: ChatActivityItem[]): string => {
+    const cmds = acts.filter((a) => a.kind === 'command').length
+    const tools = acts.filter((a) => a.kind === 'tool' || a.kind === 'info').length
+    const edits = acts.filter((a) => a.kind === 'edit').length
+    const parts: string[] = []
+    if (cmds > 0) parts.push(`Ran ${cmds} ${cmds === 1 ? 'command' : 'commands'}`)
+    if (tools > 0) parts.push(`used ${tools} ${tools === 1 ? 'tool' : 'tools'}`)
+    if (edits > 0) parts.push(`edited ${edits} ${edits === 1 ? 'file' : 'files'}`)
+    if (parts.length === 0) return `${acts.length} ${acts.length === 1 ? 'step' : 'steps'}`
+    const first = parts[0].charAt(0).toUpperCase() + parts[0].slice(1)
+    if (parts.length === 1) return first
+    if (parts.length === 2) return `${first} and ${parts[1]}`
+    return `${first}, ${parts.slice(1, -1).join(', ')}, and ${parts[parts.length - 1]}`
+  }
+
   const renderHistory = () => {
     chatCard.classList.toggle('expanded', expanded && messages.length > 0)
     chatHistoryEl.innerHTML = ''
     for (const msg of messages) {
       const div = document.createElement('div')
       div.className = `chat-msg ${msg.role}`
-      div.textContent = msg.text
+      if (msg.role === 'assistant' && (msg.durationMs !== undefined || (msg.activities && msg.activities.length > 0))) {
+        const acts = msg.activities ?? []
+        const wrap = document.createElement('div')
+        wrap.className = 'chat-work-wrap'
+
+        const workedBtn = document.createElement('button')
+        workedBtn.className = 'chat-work-toggle'
+        const updateWorkedLabel = () => {
+          const arrow = wrap.classList.contains('open') ? '⌄' : '›'
+          workedBtn.textContent = `Worked for ${formatDuration(msg.durationMs)} ${arrow}`
+        }
+        updateWorkedLabel()
+        workedBtn.onclick = () => {
+          wrap.classList.toggle('open')
+          updateWorkedLabel()
+        }
+        wrap.appendChild(workedBtn)
+
+        const divider = document.createElement('div')
+        divider.className = 'chat-work-divider'
+        wrap.appendChild(divider)
+
+        if (acts.length > 0) {
+          const body = document.createElement('div')
+          body.className = 'chat-work-body'
+          const sumBtn = document.createElement('button')
+          sumBtn.className = 'chat-work-toggle'
+          const sumText = summarizeActivities(acts)
+          const updateSumLabel = () => {
+            const arrow = body.classList.contains('list-open') ? '⌄' : '›'
+            sumBtn.innerHTML = `${ACTIVITY_ICONS.tool}<span>${sumText} ${arrow}</span>`
+          }
+          updateSumLabel()
+          sumBtn.onclick = () => {
+            body.classList.toggle('list-open')
+            updateSumLabel()
+          }
+          body.appendChild(sumBtn)
+
+          const list = document.createElement('div')
+          list.className = 'chat-work-list'
+          for (const act of acts) {
+            const item = document.createElement('div')
+            item.className = 'chat-work-item'
+            item.innerHTML =
+              `<span style="display:inline-flex;opacity:0.75;flex-shrink:0;">${ACTIVITY_ICONS[act.kind]}</span>` +
+              `<span class="chat-work-item-label"></span>` +
+              (act.detail ? `<span class="chat-work-item-detail"></span>` : '')
+            item.querySelector('.chat-work-item-label')!.textContent = act.label
+            if (act.detail) {
+              item.querySelector('.chat-work-item-detail')!.textContent = act.detail
+            }
+            list.appendChild(item)
+          }
+          body.appendChild(list)
+          wrap.appendChild(body)
+        }
+
+        div.appendChild(wrap)
+        const ans = document.createElement('div')
+        ans.className = 'chat-work-answer'
+        ans.textContent = msg.text
+        div.appendChild(ans)
+      } else {
+        div.textContent = msg.text
+      }
       chatHistoryEl.appendChild(div)
     }
     chatHistoryEl.scrollTop = chatHistoryEl.scrollHeight
   }
 
-  const addMessage = (role: ChatMessage['role'], text: string) => {
-    messages.push({ role, text, ts: Date.now() })
+  const addMessage = (
+    role: ChatMessage['role'],
+    text: string,
+    extra?: { durationMs?: number; activities?: ChatActivityItem[] }
+  ) => {
+    messages.push({ role, text, ts: Date.now(), ...(extra ?? {}) })
     if (messages.length > 40) messages.shift()
     saveChatSession()
     renderHistory()
@@ -541,7 +649,15 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
   })
 
   orca.plugin.on('pen.jobDone', (payload) => {
-    const data = payload as { jobId?: string; ok?: boolean; documentJson?: string; summary?: string; error?: string }
+    const data = payload as {
+      jobId?: string
+      ok?: boolean
+      documentJson?: string
+      summary?: string
+      error?: string
+      durationMs?: number
+      activities?: ChatActivityItem[]
+    }
     if (!activeJobId || data?.jobId !== activeJobId) return
     activeJobId = null
     setRunningUi(false)
@@ -558,7 +674,10 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
       return
     }
     options.onApplyDocument(parsed.doc)
-    addMessage('assistant', data.summary || `Updated canvas (${selectedModel}).`)
+    addMessage('assistant', data.summary || `Updated canvas (${selectedModel}).`, {
+      durationMs: data.durationMs,
+      activities: data.activities
+    })
     expanded = true
     saveChatSession()
     renderHistory()
@@ -661,7 +780,9 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
           job?: {
             jobId: string
             status: 'running' | 'done' | 'error'
+            startedAt?: number
             logs: string[]
+            activities?: ChatActivityItem[]
             documentJson?: string
             summary?: string
             error?: string
@@ -688,7 +809,10 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
           if (job.status === 'done' && job.documentJson) {
             const parsed = parsePenDocument(job.documentJson)
             if (parsed.ok) options.onApplyDocument(parsed.doc)
-            addMessage('assistant', job.summary || 'Updated canvas.')
+            addMessage('assistant', job.summary || 'Updated canvas.', {
+              durationMs: job.startedAt ? Date.now() - job.startedAt : undefined,
+              activities: job.activities
+            })
             expanded = true
           } else if (job.status === 'error') {
             addMessage('error', job.error ?? 'Generation failed')

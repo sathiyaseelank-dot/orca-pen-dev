@@ -14,11 +14,19 @@ interface GenerateInput {
   documentJson: string
 }
 
+export interface JobActivity {
+  kind: 'tool' | 'reasoning' | 'command' | 'edit' | 'info'
+  label: string
+  detail?: string
+}
+
 interface JobRecord {
   jobId: string
   docKey: string
   status: 'running' | 'done' | 'error'
+  startedAt: number
   logs: string[]
+  activities: JobActivity[]
   documentJson?: string
   summary?: string
   error?: string
@@ -244,7 +252,9 @@ export default function activate(orca: OrcaWorkerApi) {
       job: {
         jobId: job.jobId,
         status: job.status,
+        startedAt: job.startedAt,
         logs: job.logs.slice(-30),
+        activities: job.activities.slice(-60),
         documentJson: job.documentJson,
         summary: job.summary,
         error: job.error
@@ -319,7 +329,9 @@ export default function activate(orca: OrcaWorkerApi) {
       jobId,
       docKey,
       status: 'running',
-      logs: [`Starting ${input.agentId} (${input.model || 'default'})…`]
+      startedAt: Date.now(),
+      logs: [`Starting ${input.agentId} (${input.model || 'default'})…`],
+      activities: []
     }
     jobsById.set(jobId, record)
     latestJobByDoc.set(docKey, jobId)
@@ -339,26 +351,48 @@ export default function activate(orca: OrcaWorkerApi) {
       })
       record.child = child
 
-      const postProgress = (line: string) => {
+      const postProgress = (line: string, activity?: JobActivity) => {
         const clean = stripAnsi(line).trim()
         if (!clean) return
         lastOutput = clean
         record.logs.push(clean.slice(0, 240))
         if (record.logs.length > 40) record.logs.shift()
-        orca.panels.post('pen.jobProgress', { jobId, docKey, line: clean.slice(0, 240) })
+        if (activity) {
+          record.activities.push(activity)
+          if (record.activities.length > 60) record.activities.shift()
+        }
+        orca.panels.post('pen.jobProgress', { jobId, docKey, line: clean.slice(0, 240), activity })
+      }
+
+      const classifyTool = (toolName: string, params?: Record<string, unknown>): JobActivity => {
+        if (toolName === 'run_command') {
+          const cmd = typeof params?.CommandLine === 'string' ? params.CommandLine : ''
+          return { kind: 'command', label: cmd ? cmd.slice(0, 90) : 'run_command' }
+        }
+        if (toolName === 'write_to_file' || toolName === 'replace_file_content' || toolName === 'multi_replace_file_content' || toolName === 'write_file') {
+          const p = typeof params?.Path === 'string' ? params.Path : typeof params?.TargetFile === 'string' ? params.TargetFile : 'design.pen'
+          return { kind: 'edit', label: toolName, detail: p.split('/').pop() || p }
+        }
+        const detail = typeof params?.Path === 'string' ? (params.Path.split('/').pop() || params.Path) : undefined
+        return { kind: 'tool', label: toolName, ...(detail ? { detail } : {}) }
       }
 
       const handleAgyStreamLine = (line: string) => {
         const trimmed = line.trim()
         if (!trimmed) return
         if (!trimmed.startsWith('{')) {
-          postProgress(trimmed)
+          postProgress(trimmed, { kind: 'info', label: trimmed.slice(0, 120) })
           return
         }
         try {
           const ev = JSON.parse(trimmed) as {
             event?: string
-            step_update?: { state?: string; step_type?: string; tool_name?: string }
+            step_update?: {
+              state?: string
+              step_type?: string
+              tool_name?: string
+              tool_info?: { name?: string; parameters?: Record<string, unknown> }
+            }
             result?: { status?: string; response?: string; error?: string }
           }
           if (ev.event === 'init') {
@@ -366,9 +400,10 @@ export default function activate(orca: OrcaWorkerApi) {
           } else if (ev.event === 'step_update' && ev.step_update) {
             const st = ev.step_update
             if (st.step_type === 'tool' && st.state === 'ACTIVE' && st.tool_name) {
-              postProgress(`Antigravity: ${st.tool_name}…`)
+              const act = classifyTool(st.tool_name, st.tool_info?.parameters)
+              postProgress(`Antigravity: ${st.tool_name}…`, act)
             } else if (st.step_type === 'agent_response' && st.state === 'DONE') {
-              postProgress('Antigravity: reasoning…')
+              postProgress('Antigravity: reasoning…', { kind: 'reasoning', label: 'Reasoning' })
             }
           } else if (ev.event === 'result' && ev.result) {
             if (ev.result.response) agyResponseText = ev.result.response
@@ -441,7 +476,16 @@ export default function activate(orca: OrcaWorkerApi) {
             record.status = 'done'
             record.documentJson = finalDoc
             record.summary = summary
-            orca.panels.post('pen.jobDone', { jobId, docKey, ok: true, documentJson: finalDoc, summary })
+            const durationMs = Date.now() - record.startedAt
+            orca.panels.post('pen.jobDone', {
+              jobId,
+              docKey,
+              ok: true,
+              documentJson: finalDoc,
+              summary,
+              durationMs,
+              activities: record.activities
+            })
           } else {
             record.status = 'error'
             record.error = agyErrorText || lastOutput || `${bin} exited with code ${code}`
