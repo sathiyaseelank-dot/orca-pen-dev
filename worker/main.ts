@@ -243,7 +243,7 @@ export default function activate(orca: OrcaWorkerApi) {
       if (input.agentId === 'agy') {
         const bin = (await findBinary('agy')) ?? 'agy'
         const agyPrompt = buildPenDesignPrompt(filePath, input.prompt)
-        const args = ['--print', '--dangerously-skip-permissions', '--model', input.model || 'gemini-4-hydrogen-medium', agyPrompt]
+        const args = ['--dangerously-skip-permissions', '--model', input.model || 'gemini-4-hydrogen-medium', '--print', agyPrompt]
         const res = await runCmd(bin, args)
         if (res.code !== 0) {
           return { ok: false, error: (res.stderr || res.stdout || `agy exited with code ${res.code}`).trim().slice(0, 600) }
