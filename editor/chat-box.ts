@@ -464,7 +464,7 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
           model: selectedModel,
           documentJson: serializePenDocument(options.getDocument())
         },
-        { timeoutMs: 120_000 }
+        { timeoutMs: 180_000 }
       )) as { ok: boolean; documentJson?: string; error?: string }
 
       if (!res?.ok || !res.documentJson) {

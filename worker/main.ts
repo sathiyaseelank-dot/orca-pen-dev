@@ -137,6 +137,25 @@ function stripAnsi(s: string): string {
   return s.replace(/\x1B\[[0-9;]*[A-Za-z]/g, '').replace(/\r/g, '\n')
 }
 
+function buildPenDesignPrompt(filePath: string, userPrompt: string): string {
+  return [
+    `You are designing a UI page in the .pen v2.25 JSON file at: ${filePath}`,
+    `Read ${filePath} first, then write the complete updated valid JSON back to ${filePath}.`,
+    '',
+    '.pen v2.25 schema rules:',
+    '- Root: { "version": "2.25", "children": [ ... ] }',
+    '- Node types: "frame", "text", "rectangle", "ellipse", "icon", "note", "path", "group".',
+    '- Every node must have unique string "id", "type", and human-readable "name".',
+    '- Frames support flexbox: "layout": "vertical" | "horizontal" | "none", "gap", "padding" (number or [v,h] or [t,r,b,l]), "justifyContent": "start"|"center"|"end"|"space_between"|"space_around", "alignItems": "start"|"center"|"end", "clip": true, "cornerRadius", "fill", "stroke", "strokeWidth".',
+    '- Width/height can be pixel numbers, "fill_container", or "fit_content".',
+    '- Text nodes MUST set "fill" (hex color) to be visible, plus "content", "fontFamily": "Inter", "fontSize", "fontWeight", and "textGrowth": "auto" | "fixed-width".',
+    '- Icon nodes use "library": "lucide", "icon": "arrow-right"|"mail"|"lock"|"eye"|"check"|"search"|"user"|"star"|"menu", "width": 16, "height": 16, "fill": "#...".',
+    '- Top-level screen frames should be placed at x/y (e.g. x: 0, y: 0, width: 1440, height: 900 for web or width: 390, height: 844 for mobile).',
+    '',
+    `Design request: ${userPrompt}`
+  ].join('\n')
+}
+
 export default function activate(orca: OrcaWorkerApi) {
   orca.panels.handle('pen.listAgents', async () => {
     const agents = await Promise.all(
@@ -222,12 +241,36 @@ export default function activate(orca: OrcaWorkerApi) {
       await writeFile(filePath, input.documentJson || '{"version":"2.25","children":[]}', 'utf8')
 
       if (input.agentId === 'agy') {
-        const agyPrompt =
-          `Edit the .pen v2.25 JSON design file at ${filePath} according to this request, and save valid JSON back to ${filePath}.\n\nRequest: ${input.prompt}`
+        const bin = (await findBinary('agy')) ?? 'agy'
+        const agyPrompt = buildPenDesignPrompt(filePath, input.prompt)
         const args = ['--print', '--dangerously-skip-permissions', '--model', input.model || 'gemini-4-hydrogen-medium', agyPrompt]
-        const res = await runCmd('agy', args)
+        const res = await runCmd(bin, args)
         if (res.code !== 0) {
           return { ok: false, error: (res.stderr || res.stdout || `agy exited with code ${res.code}`).trim().slice(0, 600) }
+        }
+      } else if (input.agentId === 'opencode') {
+        const bin = (await findBinary('opencode')) ?? 'opencode'
+        const msg = buildPenDesignPrompt(filePath, input.prompt)
+        const args = ['run', '--auto', ...(input.model ? ['-m', input.model] : []), msg]
+        const res = await runCmd(bin, args)
+        if (res.code !== 0) {
+          return { ok: false, error: (res.stderr || res.stdout || `opencode exited with code ${res.code}`).trim().slice(0, 600) }
+        }
+      } else if (input.agentId === 'kilo') {
+        const bin = (await findBinary('kilo')) ?? 'kilo'
+        const msg = buildPenDesignPrompt(filePath, input.prompt)
+        const args = ['run', ...(input.model ? ['-m', input.model] : []), msg]
+        const res = await runCmd(bin, args)
+        if (res.code !== 0) {
+          return { ok: false, error: (res.stderr || res.stdout || `kilo exited with code ${res.code}`).trim().slice(0, 600) }
+        }
+      } else if (input.agentId === 'copilot') {
+        const bin = (await findBinary('copilot')) ?? 'copilot'
+        const msg = buildPenDesignPrompt(filePath, input.prompt)
+        const args = ['-p', msg, '--no-ask-user', ...(input.model ? ['--model', input.model] : [])]
+        const res = await runCmd(bin, args)
+        if (res.code !== 0) {
+          return { ok: false, error: (res.stderr || res.stdout || `copilot exited with code ${res.code}`).trim().slice(0, 600) }
         }
       } else {
         const args = ['--in', filePath, '--out', filePath, '--prompt', input.prompt]
