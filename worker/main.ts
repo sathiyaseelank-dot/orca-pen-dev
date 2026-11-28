@@ -242,11 +242,10 @@ export default function activate(orca: OrcaWorkerApi) {
   })
 
   orca.panels.handle('pen.getJobState', async (rawInput) => {
-    const docKey = (rawInput as { docKey?: string })?.docKey
-    if (!docKey) return { job: null }
-    const jobId = latestJobByDoc.get(docKey)
-    if (!jobId) return { job: null }
-    const job = jobsById.get(jobId)
+    const input = rawInput as { docKey?: string; jobId?: string | null }
+    const job =
+      (input?.jobId ? jobsById.get(input.jobId) : undefined) ??
+      (input?.docKey && latestJobByDoc.get(input.docKey) ? jobsById.get(latestJobByDoc.get(input.docKey)!) : undefined)
     if (!job) return { job: null }
     return {
       job: {

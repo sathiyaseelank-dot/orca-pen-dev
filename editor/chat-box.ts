@@ -222,7 +222,14 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
         JSON.stringify({
           messages: messages.slice(-40),
           expanded,
-          activeJobId
+          activeJobId,
+          ...(activeJobId
+            ? {
+                liveStartedAt,
+                liveLatestLine,
+                liveActivities: liveActivities.slice(-60)
+              }
+            : {})
         })
       )
     } catch {}
@@ -714,6 +721,7 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
       liveActivities.push(data.activity)
       if (liveActivities.length > 60) liveActivities.shift()
     }
+    saveChatSession()
     renderLiveDrawer()
   })
 
@@ -833,13 +841,26 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
   }
 
   const syncSession = () => {
+    let savedLiveStartedAt = 0
+    let savedLiveLine = ''
+    let savedLiveActivities: ChatActivityItem[] = []
     try {
       const raw = localStorage.getItem(getChatStorageKey())
       if (raw) {
-        const st = JSON.parse(raw) as { messages?: ChatMessage[]; expanded?: boolean; activeJobId?: string | null }
+        const st = JSON.parse(raw) as {
+          messages?: ChatMessage[]
+          expanded?: boolean
+          activeJobId?: string | null
+          liveStartedAt?: number
+          liveLatestLine?: string
+          liveActivities?: ChatActivityItem[]
+        }
         messages = Array.isArray(st.messages) ? st.messages : []
         expanded = Boolean(st.expanded)
         activeJobId = st.activeJobId ?? null
+        savedLiveStartedAt = st.liveStartedAt ?? 0
+        savedLiveLine = st.liveLatestLine ?? ''
+        savedLiveActivities = Array.isArray(st.liveActivities) ? st.liveActivities : []
       } else {
         messages = []
         expanded = false
@@ -848,13 +869,18 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
     } catch {}
     renderHistory()
     if (activeJobId) {
-      setRunningUi(true, 'Reconnecting to running task…')
+      setRunningUi(true, savedLiveLine || 'Working…', savedLiveStartedAt || Date.now(), savedLiveActivities)
+    } else {
+      setRunningUi(false)
     }
 
     // Re-attach or collect finished job from worker after tab switch
     void (async () => {
       try {
-        const res = (await orca.plugin.request('pen.getJobState', { docKey: options.getDocKey() })) as {
+        const res = (await orca.plugin.request('pen.getJobState', {
+          docKey: options.getDocKey(),
+          jobId: activeJobId
+        })) as {
           job?: {
             jobId: string
             status: 'running' | 'done' | 'error'
@@ -875,13 +901,15 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
         }
         if (job.status === 'running') {
           activeJobId = job.jobId
-          setRunningUi(true, job.logs[job.logs.length - 1] ?? 'Running…', job.startedAt, job.activities)
+          setRunningUi(true, job.logs[job.logs.length - 1] ?? (savedLiveLine || 'Working…'), job.startedAt, job.activities)
           saveChatSession()
           if (job.documentJson) {
             const parsed = parsePenDocument(job.documentJson)
             if (parsed.ok) options.onApplyDocument(parsed.doc)
           }
-        } else if (activeJobId === job.jobId) {
+          return
+        }
+        if (activeJobId === job.jobId) {
           activeJobId = null
           setRunningUi(false)
           if (job.status === 'done' && job.documentJson) {
@@ -897,8 +925,16 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
           }
           saveChatSession()
           renderHistory()
+          return
         }
-      } catch {}
+        activeJobId = null
+        setRunningUi(false)
+        saveChatSession()
+      } catch {
+        activeJobId = null
+        setRunningUi(false)
+        saveChatSession()
+      }
     })()
   }
 
