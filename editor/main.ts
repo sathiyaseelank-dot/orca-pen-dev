@@ -498,13 +498,13 @@ style.textContent = `
     width: 2.5px; border-radius: 2px; background: var(--orca-foreground, #18181b);
   }
   .agent-rail-btn.missing { opacity: 0.4; }
-  .agent-rail-btn[data-tip]:hover::after {
-    content: attr(data-tip); position: absolute; right: calc(100% + 8px); top: 50%;
-    transform: translateY(-50%); background: #18181b; color: #fff;
-    font-size: 11px; font-weight: 500; padding: 4px 8px; border-radius: 6px;
-    white-space: nowrap; pointer-events: none; z-index: 80;
-    box-shadow: 0 4px 12px rgba(0,0,0,0.2);
+  .rail-tooltip {
+    position: absolute; right: calc(100% + 8px); transform: translateY(-50%);
+    background: #18181b; color: #fff; font-size: 11px; font-weight: 500;
+    padding: 5px 9px; border-radius: 7px; white-space: nowrap; pointer-events: none;
+    z-index: 90; box-shadow: 0 4px 14px rgba(0,0,0,0.22); display: none;
   }
+  .rail-tooltip.visible { display: block; }
   .agent-right-col {
     flex: 1; min-width: 0; display: flex; flex-direction: column;
   }

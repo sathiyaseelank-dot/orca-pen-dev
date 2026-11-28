@@ -233,6 +233,19 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
     chatPickerPopover.innerHTML = ''
     chatPickerPopover.onclick = (e) => e.stopPropagation()
 
+    const tooltip = document.createElement('div')
+    tooltip.className = 'rail-tooltip'
+    chatPickerPopover.appendChild(tooltip)
+
+    const showTip = (anchor: HTMLElement, text: string) => {
+      const pr = chatPickerPopover.getBoundingClientRect()
+      const ar = anchor.getBoundingClientRect()
+      tooltip.textContent = text
+      tooltip.style.top = `${ar.top - pr.top + ar.height / 2}px`
+      tooltip.classList.add('visible')
+    }
+    const hideTip = () => tooltip.classList.remove('visible')
+
     // Left vertical agent icon rail
     const rail = document.createElement('div')
     rail.className = 'agent-rail'
@@ -240,9 +253,17 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
       const btn = document.createElement('button')
       btn.className =
         'agent-rail-btn' + (agent.id === selectedAgentId ? ' active' : '') + (!agent.installed ? ' missing' : '')
-      btn.dataset.tip = `${agent.label}${agent.installed ? '' : ' (missing)'}`
       btn.innerHTML = AGENT_SVGS[agent.id] ?? agent.bin.slice(0, 2)
+      const agentModels = AGENT_MODELS[agent.id] ?? []
+      const previewModel =
+        agent.id === selectedAgentId
+          ? getActiveGroup()?.baseName ?? selectedModel
+          : groupModels(agentModels)[0]?.baseName ?? ''
+      const tipText = `${agent.label}${previewModel ? ` · ${previewModel}` : ''}${agent.installed ? '' : ' (missing)'}`
+      btn.addEventListener('mouseenter', () => showTip(btn, tipText))
+      btn.addEventListener('mouseleave', hideTip)
       btn.onclick = async () => {
+        hideTip()
         selectedAgentId = agent.id
         const models = AGENT_MODELS[agent.id] ?? []
         selectedModel = models[0]?.id ?? ''
@@ -301,11 +322,13 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
       const activeGroup = getActiveGroup()
       for (const g of filtered) {
         const isActive = activeGroup?.baseName === g.baseName
+        const resolvedId = g.efforts[selectedEffort] ?? Object.values(g.efforts)[0] ?? g.fallbackId
         const btn = document.createElement('button')
         btn.className = 'model-item' + (isActive ? ' active' : '')
+        btn.title = resolvedId
         btn.innerHTML = `<span>${g.baseName}</span><span>${isActive ? '✓' : ''}</span>`
         btn.onclick = () => {
-          selectedModel = g.efforts[selectedEffort] ?? Object.values(g.efforts)[0] ?? g.fallbackId
+          selectedModel = resolvedId
           renderPickerButton()
           chatPickerPopover.classList.remove('open')
           options.onStateChange?.()
