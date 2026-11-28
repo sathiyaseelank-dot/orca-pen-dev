@@ -1,4 +1,5 @@
 import { parsePenDocument, serializePenDocument, type PenDocument, type PenNode } from './pen-model'
+import { renderTranscript, statusText, type ChatTurn, type TranscriptUi } from './chat-transcript'
 
 export interface CliAgentInfo {
   id: string
@@ -21,86 +22,6 @@ interface GroupedModel {
   efforts: Partial<Record<EffortLevel, string>>
   fallbackId: string
 }
-
-interface ChatActivityItem {
-  kind: 'tool' | 'reasoning' | 'command' | 'edit' | 'info'
-  label: string
-  detail?: string
-}
-
-interface ChatMessage {
-  role: 'user' | 'assistant' | 'error'
-  text: string
-  ts: number
-  durationMs?: number
-  activities?: ChatActivityItem[]
-}
-
-const escapeHtml = (t: string) =>
-  t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
-
-const inlineMd = (t: string) =>
-  escapeHtml(t)
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
-    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>')
-
-// Small, escape-first markdown renderer for assistant replies (Orca-style).
-function renderMarkdown(text: string): string {
-  const out: string[] = []
-  let list: 'ul' | 'ol' | null = null
-  let inCode = false
-  let code: string[] = []
-  const closeList = () => {
-    if (list) out.push(`</${list}>`)
-    list = null
-  }
-  for (const line of text.split('\n')) {
-    if (line.trim().startsWith('```')) {
-      if (inCode) {
-        out.push(`<pre><code>${escapeHtml(code.join('\n'))}</code></pre>`)
-        code = []
-        inCode = false
-      } else {
-        closeList()
-        inCode = true
-      }
-      continue
-    }
-    if (inCode) {
-      code.push(line)
-      continue
-    }
-    const h = line.match(/^(#{1,4})\s+(.*)$/)
-    const ul = line.match(/^\s*[-*]\s+(.*)$/)
-    const ol = line.match(/^\s*\d+[.)]\s+(.*)$/)
-    if (h) {
-      closeList()
-      out.push(`<h4>${inlineMd(h[2])}</h4>`)
-    } else if (ul || ol) {
-      const kind = ul ? 'ul' : 'ol'
-      if (list !== kind) {
-        closeList()
-        out.push(`<${kind}>`)
-        list = kind
-      }
-      out.push(`<li>${inlineMd((ul ?? ol)![1])}</li>`)
-    } else if (!line.trim()) {
-      closeList()
-    } else {
-      closeList()
-      out.push(`<p>${inlineMd(line)}</p>`)
-    }
-  }
-  if (inCode) out.push(`<pre><code>${escapeHtml(code.join('\n'))}</code></pre>`)
-  closeList()
-  return out.join('')
-}
-
-const COPY_ICON =
-  '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>'
-const CHECK_ICON =
-  '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>'
 
 export interface ChatBoxOptions {
   mount: HTMLElement
@@ -210,15 +131,10 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
       : initialModels[0]?.id ?? ''
   let modelsLoading = false
   let chatBusy = false
-  let activeJobId: string | null = null
-  let messages: ChatMessage[] = []
+  let turns: ChatTurn[] = []
   let expanded = false
-  let liveStartedAt = 0
-  let liveLatestLine = ''
-  let liveActivities: ChatActivityItem[] = []
-  let liveExpanded = false
-  let liveTimer: number | null = null
-  let livePollTimer: number | null = null
+  let chatDocKey = ''
+  const ui: TranscriptUi = { openTurns: new Set(), openGroups: new Set(), openThoughts: new Set() }
 
   const dock = document.createElement('div')
   dock.className = 'chat-dock'
@@ -228,17 +144,6 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
         <div class="chat-handle-pill"></div>
       </div>
       <div class="chat-history" id="chat-history"></div>
-      <div class="chat-live-bar" id="chat-live-bar">
-        <div class="chat-live-head">
-          <button class="chat-live-toggle" id="chat-live-toggle" title="Show/hide live steps">
-            <span class="chat-spinner visible"></span>
-            <span id="chat-live-text" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
-            <span id="chat-live-arrow" style="opacity:0.65;flex-shrink:0;">›</span>
-          </button>
-          <button class="icon-btn-sm" id="chat-stop-btn" title="Stop" style="color:#ef4444;font-size:11px;width:auto;padding:0 6px;">Stop</button>
-        </div>
-        <div class="chat-live-drawer" id="chat-live-drawer"></div>
-      </div>
       <div class="chat-input-shell">
         <textarea class="chat-input" id="chat-input" rows="1" placeholder="Ask anything, describe a design or edit (@selected supported)..."></textarea>
         <div class="chat-bar">
@@ -267,181 +172,12 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
   const chatCard = dock.querySelector('#chat-card') as HTMLElement
   const chatHandleRow = dock.querySelector('#chat-handle-row') as HTMLElement
   const chatHistoryEl = dock.querySelector('#chat-history') as HTMLElement
-  const chatLiveBar = dock.querySelector('#chat-live-bar') as HTMLElement
-  const chatLiveToggle = dock.querySelector('#chat-live-toggle') as HTMLButtonElement
-  const chatLiveText = dock.querySelector('#chat-live-text') as HTMLElement
-  const chatLiveArrow = dock.querySelector('#chat-live-arrow') as HTMLElement
-  const chatLiveDrawer = dock.querySelector('#chat-live-drawer') as HTMLElement
-  const chatStopBtn = dock.querySelector('#chat-stop-btn') as HTMLButtonElement
   const chatInput = dock.querySelector('#chat-input') as HTMLTextAreaElement
   const chatPickerBtn = dock.querySelector('#chat-picker-btn') as HTMLButtonElement
   const chatPickerIcon = dock.querySelector('#chat-picker-icon') as HTMLElement
   const chatPickerLabel = dock.querySelector('#chat-picker-label') as HTMLElement
   const chatPickerPopover = dock.querySelector('#chat-picker-popover') as HTMLElement
   const chatSend = dock.querySelector('#chat-send') as HTMLButtonElement
-
-  // Locked when the session syncs so edits that change the doc key can't orphan history.
-  let chatDocKey = ''
-  const getChatStorageKey = () => `orca-pen-dev:chat:${chatDocKey || options.getDocKey()}`
-
-  const saveChatSession = () => {
-    try {
-      localStorage.setItem(
-        getChatStorageKey(),
-        JSON.stringify({
-          messages: messages.slice(-40),
-          expanded,
-          activeJobId,
-          ...(activeJobId
-            ? {
-                liveStartedAt,
-                liveLatestLine,
-                liveActivities: liveActivities.slice(-60),
-                liveExpanded
-              }
-            : {})
-        })
-      )
-    } catch {}
-  }
-
-  const ACTIVITY_ICONS: Record<ChatActivityItem['kind'], string> = {
-    command: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 15 4-4-4-4"/><path d="M13 15h4"/></svg>',
-    tool: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>',
-    edit: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
-    reasoning: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/></svg>',
-    info: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8h.01"/><path d="M11 12h1v4h1"/></svg>'
-  }
-
-  const formatDuration = (ms?: number): string => {
-    if (!ms || ms < 1000) return '1s'
-    const totalSec = Math.round(ms / 1000)
-    const min = Math.floor(totalSec / 60)
-    const sec = totalSec % 60
-    return min > 0 ? `${min}m ${sec}s` : `${sec}s`
-  }
-
-  const summarizeActivities = (acts: ChatActivityItem[]): string => {
-    const cmds = acts.filter((a) => a.kind === 'command').length
-    const tools = acts.filter((a) => a.kind === 'tool' || a.kind === 'info').length
-    const edits = acts.filter((a) => a.kind === 'edit').length
-    const parts: string[] = []
-    if (cmds > 0) parts.push(`Ran ${cmds} ${cmds === 1 ? 'command' : 'commands'}`)
-    if (tools > 0) parts.push(`used ${tools} ${tools === 1 ? 'tool' : 'tools'}`)
-    if (edits > 0) parts.push(`edited ${edits} ${edits === 1 ? 'file' : 'files'}`)
-    if (parts.length === 0) return `${acts.length} ${acts.length === 1 ? 'step' : 'steps'}`
-    const first = parts[0].charAt(0).toUpperCase() + parts[0].slice(1)
-    if (parts.length === 1) return first
-    if (parts.length === 2) return `${first} and ${parts[1]}`
-    return `${first}, ${parts.slice(1, -1).join(', ')}, and ${parts[parts.length - 1]}`
-  }
-
-  const renderHistory = () => {
-    chatCard.classList.toggle('expanded', expanded && messages.length > 0)
-    chatHistoryEl.innerHTML = ''
-    for (const msg of messages) {
-      const div = document.createElement('div')
-      div.className = `chat-msg ${msg.role}`
-      if (msg.role === 'assistant' && (msg.durationMs !== undefined || (msg.activities && msg.activities.length > 0))) {
-        const acts = msg.activities ?? []
-        const wrap = document.createElement('div')
-        wrap.className = 'chat-work-wrap'
-
-        const workedBtn = document.createElement('button')
-        workedBtn.className = 'chat-work-toggle'
-        const updateWorkedLabel = () => {
-          const arrow = wrap.classList.contains('open') ? '⌄' : '›'
-          workedBtn.textContent = `Worked for ${formatDuration(msg.durationMs)} ${arrow}`
-        }
-        updateWorkedLabel()
-        workedBtn.onclick = () => {
-          wrap.classList.toggle('open')
-          updateWorkedLabel()
-        }
-        wrap.appendChild(workedBtn)
-
-        const divider = document.createElement('div')
-        divider.className = 'chat-work-divider'
-        wrap.appendChild(divider)
-
-        if (acts.length > 0) {
-          const body = document.createElement('div')
-          body.className = 'chat-work-body'
-          const sumBtn = document.createElement('button')
-          sumBtn.className = 'chat-work-toggle'
-          const sumText = summarizeActivities(acts)
-          const updateSumLabel = () => {
-            const arrow = body.classList.contains('list-open') ? '⌄' : '›'
-            sumBtn.innerHTML = `${ACTIVITY_ICONS.tool}<span>${sumText} ${arrow}</span>`
-          }
-          updateSumLabel()
-          sumBtn.onclick = () => {
-            body.classList.toggle('list-open')
-            updateSumLabel()
-          }
-          body.appendChild(sumBtn)
-
-          const list = document.createElement('div')
-          list.className = 'chat-work-list'
-          for (const act of acts) {
-            const item = document.createElement('div')
-            item.className = 'chat-work-item'
-            item.innerHTML =
-              `<span style="display:inline-flex;opacity:0.75;flex-shrink:0;">${ACTIVITY_ICONS[act.kind]}</span>` +
-              `<span class="chat-work-item-label"></span>` +
-              (act.detail ? `<span class="chat-work-item-detail"></span>` : '')
-            item.querySelector('.chat-work-item-label')!.textContent = act.label
-            if (act.detail) {
-              item.querySelector('.chat-work-item-detail')!.textContent = act.detail
-            }
-            list.appendChild(item)
-          }
-          body.appendChild(list)
-          wrap.appendChild(body)
-        }
-
-        div.appendChild(wrap)
-      }
-      if (msg.role === 'assistant') {
-        const ans = document.createElement('div')
-        ans.className = 'chat-work-answer chat-md'
-        ans.innerHTML = renderMarkdown(msg.text)
-        div.appendChild(ans)
-
-        const meta = document.createElement('div')
-        meta.className = 'chat-msg-meta'
-        const copyBtn = document.createElement('button')
-        copyBtn.className = 'chat-msg-copy'
-        copyBtn.title = 'Copy'
-        copyBtn.innerHTML = COPY_ICON
-        copyBtn.onclick = () => {
-          void navigator.clipboard?.writeText(msg.text).then(() => {
-            copyBtn.innerHTML = CHECK_ICON
-            setTimeout(() => (copyBtn.innerHTML = COPY_ICON), 1200)
-          })
-        }
-        const time = document.createElement('span')
-        time.textContent = new Date(msg.ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
-        meta.append(copyBtn, time)
-        div.appendChild(meta)
-      } else {
-        div.textContent = msg.text
-      }
-      chatHistoryEl.appendChild(div)
-    }
-    chatHistoryEl.scrollTop = chatHistoryEl.scrollHeight
-  }
-
-  const addMessage = (
-    role: ChatMessage['role'],
-    text: string,
-    extra?: { durationMs?: number; activities?: ChatActivityItem[] }
-  ) => {
-    messages.push({ role, text, ts: Date.now(), ...(extra ?? {}) })
-    if (messages.length > 40) messages.shift()
-    saveChatSession()
-    renderHistory()
-  }
 
   const syncEffortFromModel = (modelId: string) => {
     const m = modelId.match(/-(low|medium|high|xhigh)$/)
@@ -659,140 +395,13 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
   }
 
   const updateChatSendState = () => {
-    chatSend.classList.toggle('ready', !chatBusy && chatInput.value.trim().length > 0)
-    chatSend.disabled = chatBusy
-  }
-
-  const renderLiveDrawer = () => {
-    chatLiveBar.classList.toggle('live-open', liveExpanded)
-    chatLiveArrow.textContent = liveExpanded ? '⌄' : '›'
-    const elapsed = liveStartedAt ? formatDuration(Date.now() - liveStartedAt) : '0s'
-    chatLiveText.textContent = liveLatestLine ? `Working for ${elapsed} · ${liveLatestLine}` : `Working for ${elapsed}…`
-
-    chatLiveDrawer.innerHTML = ''
-    if (liveActivities.length === 0) {
-      const empty = document.createElement('div')
-      empty.className = 'chat-work-item'
-      empty.textContent = liveLatestLine || 'Waiting for agent steps…'
-      chatLiveDrawer.appendChild(empty)
-      return
-    }
-    const sum = document.createElement('div')
-    sum.className = 'chat-work-item'
-    sum.style.fontWeight = '600'
-    sum.innerHTML = `${ACTIVITY_ICONS.tool}<span>${summarizeActivities(liveActivities)}</span>`
-    chatLiveDrawer.appendChild(sum)
-    for (const act of liveActivities) {
-      const item = document.createElement('div')
-      item.className = 'chat-work-item'
-      item.innerHTML =
-        `<span style="display:inline-flex;opacity:0.75;flex-shrink:0;">${ACTIVITY_ICONS[act.kind]}</span>` +
-        `<span class="chat-work-item-label"></span>` +
-        (act.detail ? `<span class="chat-work-item-detail"></span>` : '')
-      item.querySelector('.chat-work-item-label')!.textContent = act.label
-      if (act.detail) {
-        item.querySelector('.chat-work-item-detail')!.textContent = act.detail
-      }
-      chatLiveDrawer.appendChild(item)
-    }
-    chatLiveDrawer.scrollTop = chatLiveDrawer.scrollHeight
-  }
-
-  chatLiveToggle.addEventListener('click', () => {
-    liveExpanded = !liveExpanded
-    saveChatSession()
-    renderLiveDrawer()
-  })
-
-  const applyJobSnapshot = (job: {
-    jobId: string
-    status: 'running' | 'done' | 'error'
-    startedAt?: number
-    logs: string[]
-    activities?: ChatActivityItem[]
-    documentJson?: string
-    summary?: string
-    error?: string
-  }) => {
-    if (job.status === 'running') {
-      activeJobId = job.jobId
-      const latest = job.logs[job.logs.length - 1] ?? (liveLatestLine || 'Working…')
-      const acts = job.activities && job.activities.length >= liveActivities.length ? job.activities : liveActivities
-      setRunningUi(true, latest, job.startedAt, acts)
-      saveChatSession()
-      if (job.documentJson) {
-        const parsed = parsePenDocument(job.documentJson)
-        if (parsed.ok) options.onApplyDocument(parsed.doc)
-      }
-      return
-    }
-    if (activeJobId === job.jobId) {
-      activeJobId = null
-      setRunningUi(false)
-      if (job.status === 'done' && job.documentJson) {
-        const parsed = parsePenDocument(job.documentJson)
-        if (parsed.ok) options.onApplyDocument(parsed.doc)
-        addMessage('assistant', job.summary || 'Updated canvas.', {
-          durationMs: job.startedAt ? Date.now() - job.startedAt : undefined,
-          activities: job.activities
-        })
-        expanded = true
-      } else if (job.status === 'error') {
-        addMessage('error', job.error ?? 'Generation failed')
-      }
-      saveChatSession()
-      renderHistory()
-    }
-  }
-
-  const setRunningUi = (running: boolean, text = '', startedAt?: number, activities?: ChatActivityItem[]) => {
-    chatBusy = running
-    chatLiveBar.classList.toggle('visible', running)
-    if (running) {
-      liveStartedAt = startedAt ?? (liveStartedAt || Date.now())
-      if (text) liveLatestLine = text
-      if (activities) liveActivities = [...activities]
-      if (liveTimer === null) {
-        liveTimer = window.setInterval(() => {
-          const elapsed = liveStartedAt ? formatDuration(Date.now() - liveStartedAt) : '0s'
-          chatLiveText.textContent = liveLatestLine ? `Working for ${elapsed} · ${liveLatestLine}` : `Working for ${elapsed}…`
-        }, 1000)
-      }
-      if (livePollTimer === null) {
-        livePollTimer = window.setInterval(async () => {
-          if (!activeJobId) return
-          try {
-            const res = (await orca.plugin.request('pen.getJobState', {
-              docKey: options.getDocKey(),
-              jobId: activeJobId
-            })) as { job?: Parameters<typeof applyJobSnapshot>[0] | null }
-            if (res?.job) applyJobSnapshot(res.job)
-          } catch {}
-        }, 2500)
-      }
-      renderLiveDrawer()
-    } else {
-      if (liveTimer !== null) {
-        clearInterval(liveTimer)
-        liveTimer = null
-      }
-      if (livePollTimer !== null) {
-        clearInterval(livePollTimer)
-        livePollTimer = null
-      }
-      liveStartedAt = 0
-      liveLatestLine = ''
-      liveActivities = []
-      liveExpanded = false
-      chatLiveBar.classList.remove('live-open')
-    }
-    updateChatSendState()
+    chatSend.classList.toggle('ready', chatBusy || chatInput.value.trim().length > 0)
+    chatSend.disabled = false
   }
 
   chatHandleRow.addEventListener('click', () => {
-    if (messages.length === 0) return
+    if (turns.length === 0) return
     expanded = !expanded
-    saveChatSession()
     renderHistory()
   })
 
@@ -836,7 +445,6 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
 
   window.addEventListener('focus', () => {
     void refreshInstalledAgents()
-    if (activeJobId) void refreshFromWorker()
   })
 
   window.addEventListener('click', () => {
@@ -851,221 +459,136 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
     updateChatSendState()
   })
 
-  chatStopBtn.addEventListener('click', async () => {
-    if (!activeJobId) return
-    const id = activeJobId
-    activeJobId = null
-    await orca.plugin.request('pen.cancelGenerate', { jobId: id }).catch(() => {})
-    setRunningUi(false)
-    addMessage('error', 'Cancelled generation.')
-    saveChatSession()
-  })
+  const SEND_ICON = chatSend.innerHTML
+  const STOP_ICON =
+    '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>'
 
-  orca.plugin.on('pen.jobProgress', (payload) => {
-    const data = payload as { jobId?: string; line?: string; activity?: ChatActivityItem }
-    if (!activeJobId || data?.jobId !== activeJobId) return
-    if (data.line) liveLatestLine = data.line
-    if (data.activity) {
-      liveActivities.push(data.activity)
-      if (liveActivities.length > 60) liveActivities.shift()
-    }
-    saveChatSession()
-    renderLiveDrawer()
-  })
+  const renderHistory = () => {
+    chatCard.classList.toggle('expanded', expanded && turns.length > 0)
+    renderTranscript(chatHistoryEl, turns, ui, renderHistory)
+  }
 
-  orca.plugin.on('pen.jobDocument', (payload) => {
-    const data = payload as { jobId?: string; documentJson?: string }
-    if (!activeJobId || data?.jobId !== activeJobId || !data.documentJson) return
-    const parsed = parsePenDocument(data.documentJson)
-    if (parsed.ok) {
-      options.onApplyDocument(parsed.doc)
-    }
-  })
+  const setBusy = (busy: boolean) => {
+    chatBusy = busy
+    chatSend.innerHTML = busy ? STOP_ICON : SEND_ICON
+    chatSend.title = busy ? 'Stop' : 'Send (Enter)'
+    chatSend.classList.toggle('stop', busy)
+    chatSend.classList.toggle('ready', busy || chatInput.value.trim().length > 0)
+    chatSend.disabled = false
+  }
 
-  orca.plugin.on('pen.jobDone', (payload) => {
-    const data = payload as {
-      jobId?: string
-      ok?: boolean
-      documentJson?: string
-      summary?: string
-      error?: string
-      durationMs?: number
-      activities?: ChatActivityItem[]
-    }
-    if (!activeJobId || data?.jobId !== activeJobId) return
-    activeJobId = null
-    setRunningUi(false)
+  // Tick the "Working for Xs" label without re-rendering everything.
+  window.setInterval(() => {
+    const running = turns.find((t) => t.status === 'running')
+    if (!running) return
+    const label = chatHistoryEl.querySelector(`.oc-status[data-turn="${running.id}"] .oc-status-text`)
+    if (label) label.textContent = statusText(running)
+  }, 1000)
 
-    if (!data.ok || !data.documentJson) {
-      addMessage('error', data?.error ?? 'Generation failed')
-      saveChatSession()
-      return
-    }
-    const parsed = parsePenDocument(data.documentJson)
-    if (!parsed.ok) {
-      addMessage('error', `Invalid .pen output: ${parsed.error}`)
-      saveChatSession()
-      return
-    }
-    options.onApplyDocument(parsed.doc)
-    addMessage('assistant', data.summary || `Updated canvas (${selectedModel}).`, {
-      durationMs: data.durationMs,
-      activities: data.activities
-    })
+  const applyDoc = (turnId: string, documentJson: string, ack: boolean) => {
+    const parsed = parsePenDocument(documentJson)
+    if (parsed.ok) options.onApplyDocument(parsed.doc)
+    if (ack) void orca.plugin.request('pen.chatAckDoc', { docKey: chatDocKey, turnId }).catch(() => {})
+  }
+
+  const upsertTurn = (turn: ChatTurn) => {
+    const i = turns.findIndex((t) => t.id === turn.id)
+    if (i >= 0) turns[i] = turn
+    else turns.push(turn)
     expanded = true
-    saveChatSession()
+    setBusy(turns.some((t) => t.status === 'running'))
     renderHistory()
+  }
+
+  // The worker owns the transcript; pull it whenever this editor (re)mounts or becomes visible.
+  const refreshFromWorker = async () => {
+    if (!chatDocKey) return
+    try {
+      const res = (await orca.plugin.request('pen.chatState', { docKey: chatDocKey })) as {
+        turns?: Array<ChatTurn & { pendingDoc?: string }>
+      }
+      turns = (res?.turns ?? []).map(({ pendingDoc, ...t }) => {
+        if (pendingDoc) applyDoc(t.id, pendingDoc, t.status !== 'running')
+        return t
+      })
+      if (turns.length && turns.some((t) => t.status === 'running')) expanded = true
+      setBusy(turns.some((t) => t.status === 'running'))
+      renderHistory()
+    } catch {}
+  }
+
+  orca.plugin.on('pen.chatTurn', (payload) => {
+    const data = payload as { docKey?: string; turn?: ChatTurn }
+    if (!data?.turn || data.docKey !== chatDocKey) return
+    upsertTurn(data.turn)
   })
 
-  const buildSessionPrompt = (rawPrompt: string): string => {
-    const recent = messages
-      .filter((m) => m.role !== 'error')
-      .slice(-6)
-      .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.text}`)
-      .join('\n')
-    const selNode = options.getSelectedNode()
-    const selInfo = selNode
-      ? `\n\n(Selected node: id="${selNode.id}", name="${selNode.name ?? ''}", type="${selNode.type}")`
-      : ''
-    return recent ? `Previous session context:\n${recent}\n\nCurrent request: ${rawPrompt}${selInfo}` : `${rawPrompt}${selInfo}`
+  orca.plugin.on('pen.chatDoc', (payload) => {
+    const data = payload as { docKey?: string; turnId?: string; documentJson?: string }
+    if (data?.docKey !== chatDocKey || !data.turnId || !data.documentJson) return
+    const turn = turns.find((t) => t.id === data.turnId)
+    applyDoc(data.turnId, data.documentJson, Boolean(turn && turn.status !== 'running'))
+  })
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') void refreshFromWorker()
+  })
+  window.addEventListener('focus', () => void refreshFromWorker())
+
+  const buildPrompt = (rawPrompt: string): string => {
+    const node = options.getSelectedNode()
+    return node ? `${rawPrompt}\n\n(Selected node: id="${node.id}", name="${node.name ?? ''}", type="${node.type}")` : rawPrompt
   }
 
   const sendChatPrompt = async () => {
     const rawPrompt = chatInput.value.trim()
     if (!rawPrompt || chatBusy || options.isReadOnly()) return
-
     const agent = getActiveAgent()
-    const prompt = buildSessionPrompt(rawPrompt)
-    addMessage('user', rawPrompt)
     chatInput.value = ''
     chatInput.style.height = 'auto'
 
     if (executionMode === 'terminal') {
-      setRunningUi(true, `Handing off to ${agent.label} terminal…`)
       try {
-        const res = (await orca.plugin.request('pen.launchTerminalAgent', {
-          agent: agent.bin,
-          prompt
-        })) as { ok: boolean; error?: string }
-        setRunningUi(false)
-        if (!res?.ok) {
-          addMessage('error', res?.error ?? 'Failed to launch terminal agent')
-          return
+        const res = (await orca.plugin.request('pen.launchTerminalAgent', { agent: agent.bin, prompt: buildPrompt(rawPrompt) })) as {
+          ok: boolean
+          error?: string
         }
-        addMessage('assistant', `Handed off to ${agent.label} terminal.`)
-        expanded = true
-        saveChatSession()
-        renderHistory()
-      } catch (err) {
-        setRunningUi(false)
-        addMessage('error', err instanceof Error ? err.message : String(err))
+        if (!res?.ok) chatInput.value = rawPrompt
+      } catch {
+        chatInput.value = rawPrompt
       }
       return
     }
 
-    setRunningUi(true, `Starting ${agent.label} (${selectedModel})…`)
+    setBusy(true)
     try {
-      const docKey = options.ensureDocKey ? await options.ensureDocKey() : options.getDocKey()
-      const res = (await orca.plugin.request('pen.startGenerate', {
-        docKey,
-        prompt,
+      if (options.ensureDocKey) chatDocKey = await options.ensureDocKey()
+      const res = (await orca.plugin.request('pen.chatSend', {
+        docKey: chatDocKey,
+        prompt: buildPrompt(rawPrompt),
         agentId: agent.id,
-        provider: agent.penAgent,
         model: selectedModel,
         documentJson: serializePenDocument(options.getDocument())
-      })) as { ok: boolean; jobId?: string; error?: string }
-
-      if (!res?.ok || !res.jobId) {
-        setRunningUi(false)
-        addMessage('error', res?.error ?? 'Failed to start generation')
-        return
+      })) as { ok: boolean; error?: string }
+      if (!res?.ok) {
+        chatInput.value = rawPrompt
+        await refreshFromWorker()
       }
-      activeJobId = res.jobId
-      saveChatSession()
-    } catch (err) {
-      setRunningUi(false)
-      addMessage('error', err instanceof Error ? err.message : String(err))
+    } catch {
+      chatInput.value = rawPrompt
+      setBusy(false)
     }
   }
 
   const syncSession = () => {
     chatDocKey = options.getDocKey()
-    let savedLiveStartedAt = 0
-    let savedLiveLine = ''
-    let savedLiveActivities: ChatActivityItem[] = []
-    let savedLiveExpanded = false
-    try {
-      const raw = localStorage.getItem(getChatStorageKey())
-      if (raw) {
-        const st = JSON.parse(raw) as {
-          messages?: ChatMessage[]
-          expanded?: boolean
-          activeJobId?: string | null
-          liveStartedAt?: number
-          liveLatestLine?: string
-          liveActivities?: ChatActivityItem[]
-          liveExpanded?: boolean
-        }
-        messages = Array.isArray(st.messages) ? st.messages : []
-        expanded = Boolean(st.expanded)
-        activeJobId = st.activeJobId ?? null
-        savedLiveStartedAt = st.liveStartedAt ?? 0
-        savedLiveLine = st.liveLatestLine ?? ''
-        savedLiveActivities = Array.isArray(st.liveActivities) ? st.liveActivities : []
-        savedLiveExpanded = Boolean(st.liveExpanded)
-      } else {
-        messages = []
-        expanded = false
-        activeJobId = null
-      }
-    } catch {}
-    renderHistory()
-    if (activeJobId) {
-      liveExpanded = savedLiveExpanded
-      setRunningUi(true, savedLiveLine || 'Working…', savedLiveStartedAt || Date.now(), savedLiveActivities)
-    } else {
-      setRunningUi(false)
-    }
-
-    void refreshFromWorker(true)
+    void refreshFromWorker()
   }
 
-  // Re-attach to a running job or collect one that finished while this tab was hidden.
-  const refreshFromWorker = async (clearOnError = false) => {
-    {
-      try {
-        const res = (await orca.plugin.request('pen.getJobState', {
-          docKey: options.getDocKey(),
-          jobId: activeJobId
-        })) as { job?: Parameters<typeof applyJobSnapshot>[0] | null }
-        const job = res?.job
-        if (!job) {
-          activeJobId = null
-          setRunningUi(false)
-          saveChatSession()
-          return
-        }
-        if (job.status === 'running' || activeJobId === job.jobId) {
-          applyJobSnapshot(job)
-          return
-        }
-        activeJobId = null
-        setRunningUi(false)
-        saveChatSession()
-      } catch {
-        if (!clearOnError) return
-        activeJobId = null
-        setRunningUi(false)
-        saveChatSession()
-      }
-    }
-  }
-
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && activeJobId) void refreshFromWorker()
+  chatSend.addEventListener('click', () => {
+    if (chatBusy) void orca.plugin.request('pen.chatCancel', { docKey: chatDocKey }).catch(() => {})
+    else void sendChatPrompt()
   })
-
-  chatSend.addEventListener('click', () => void sendChatPrompt())
   chatInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
