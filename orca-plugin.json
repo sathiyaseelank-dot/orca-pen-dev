@@ -6,7 +6,7 @@
   "description": "Visual canvas viewer and editor for .pen design files in Orca IDE.",
   "icon": "images/icon.png",
   "engines": {
-    "orca": ">=1.4.248"
+    "orca": ">=1.4.276"
   },
   "execution": "trusted-worker",
   "main": "worker/main.ts",
@@ -17,6 +17,15 @@
     { "kind": "agent:launch" }
   ],
   "contributes": {
+    "mcpServers": [
+      {
+        "name": "pen-dev",
+        "command": "node",
+        "args": [
+          "mcp/server.mjs"
+        ]
+      }
+    ],
     "customEditors": [
       {
         "id": "pen-editor",

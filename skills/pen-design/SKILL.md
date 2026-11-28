@@ -18,6 +18,17 @@ canvas live, so **editing the JSON file directly is the intended workflow here**
 - **CRITICAL PRESERVATION RULE**: Keep every existing screen and frame. Do NOT drop existing screens (e.g., Login Screen). When editing a screen, insert inside or update the targeted element while keeping all sibling nodes intact. Never replace root `children` with only the new element.
 - Reply with a short summary of what you changed.
 
+## MCP Tools (pen-dev)
+When interacting via the `pen-dev` MCP server, prefer surgical tools over full-file overwrites:
+- `get_document_outline({ depth?: 3 })`: Inspect hierarchy without loading entire JSON.
+- `get_node({ id })`: Inspect a specific component or screen.
+- `find_nodes({ namePattern, type, textContent })`: Find target nodes to edit or anchor to.
+- `insert_element({ parentId, node, index? })`: Insert a button, input, text, or frame into a container.
+- `patch_node({ id, patch })`: Update properties (`fill`, `content`, `width`, `height`, etc.) in place.
+- `replace_element({ id, newNode })`: Swap out a component or subtree.
+- `delete_element({ id })`: Delete an element safely.
+- `move_element({ id, targetParentId?, index? })`: Re-parent or re-order an element.
+
 ## .pen v2.25 schema
 - Root: `{ "version": "2.25", "children": [ ... ] }`
 - Node types: `frame`, `text`, `rectangle`, `ellipse`, `icon`, `note`, `path`, `group`.
