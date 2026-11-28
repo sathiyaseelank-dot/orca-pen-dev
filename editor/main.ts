@@ -371,6 +371,7 @@ style.textContent = `
   }
   .chat-box {
     pointer-events: auto;
+    font-family: 'Calibri', 'Carlito', 'Segoe UI', system-ui, sans-serif;
     background: var(--orca-card, #ffffff);
     color: var(--orca-card-foreground, #18181b);
     border: 1px solid var(--orca-border, rgba(0,0,0,0.1));
@@ -394,10 +395,11 @@ style.textContent = `
   }
   .chat-pill-wrap { position: relative; }
   .chat-pill-btn {
-    display: inline-flex; align-items: center; gap: 5px;
+    display: inline-flex; align-items: center; gap: 6px;
     border: 1px solid transparent; border-radius: 8px;
     background: transparent; color: var(--orca-muted-foreground, #52525b);
-    font-size: 12px; font-weight: 500; padding: 4px 8px; cursor: pointer;
+    font-family: 'Calibri', 'Carlito', 'Segoe UI', system-ui, sans-serif;
+    font-size: 13.5px; font-weight: 500; padding: 4px 8px; cursor: pointer;
     transition: background 0.12s, color 0.12s;
   }
   .chat-pill-btn:hover {
@@ -447,7 +449,8 @@ style.textContent = `
   }
   .model-item {
     border: 1px solid transparent; background: transparent; color: inherit;
-    text-align: left; padding: 7px 9px; font-size: 12.5px; border-radius: 8px;
+    text-align: left; padding: 7px 9px; font-size: 13.5px; border-radius: 8px;
+    font-family: 'Calibri', 'Carlito', 'Segoe UI', system-ui, sans-serif;
     cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 8px;
     flex-shrink: 0;
   }
@@ -475,8 +478,9 @@ style.textContent = `
 
   /* Unified vertical agent rail + model picker popover */
   .agent-model-popover {
-    width: 356px; height: 320px; padding: 0; overflow: visible; max-height: 320px;
+    width: 368px; height: 326px; padding: 0; overflow: visible; max-height: 326px;
     flex-direction: row;
+    font-family: 'Calibri', 'Carlito', 'Segoe UI', system-ui, sans-serif;
   }
   .agent-rail {
     width: 46px; height: 100%; flex-shrink: 0; padding: 6px 4px;
@@ -501,8 +505,9 @@ style.textContent = `
   .agent-rail-btn.missing { opacity: 0.4; }
   .rail-tooltip {
     position: absolute; right: calc(100% + 8px); transform: translateY(-50%);
-    background: #18181b; color: #fff; font-size: 11px; font-weight: 500;
-    padding: 5px 9px; border-radius: 7px; white-space: nowrap; pointer-events: none;
+    background: #18181b; color: #fff; font-size: 13px; font-weight: 500;
+    font-family: 'Calibri', 'Carlito', 'Segoe UI', system-ui, sans-serif;
+    padding: 5px 10px; border-radius: 7px; white-space: nowrap; pointer-events: none;
     z-index: 90; box-shadow: 0 4px 14px rgba(0,0,0,0.22); display: none;
   }
   .rail-tooltip.visible { display: block; }
@@ -510,9 +515,9 @@ style.textContent = `
     flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column;
   }
   .agent-col-header {
-    padding: 7px 10px; border-bottom: 1px solid var(--orca-border, rgba(0,0,0,0.08));
+    padding: 8px 11px; border-bottom: 1px solid var(--orca-border, rgba(0,0,0,0.08));
     display: flex; align-items: center; justify-content: space-between; gap: 6px;
-    font-size: 12px; font-weight: 600; flex-shrink: 0;
+    font-size: 14px; font-weight: 600; flex-shrink: 0;
   }
   .mode-chip {
     border: 1px solid var(--orca-border, rgba(0,0,0,0.12));
