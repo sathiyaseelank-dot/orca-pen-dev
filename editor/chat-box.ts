@@ -74,55 +74,8 @@ const DEFAULT_AGENTS: CliAgentInfo[] = [
   { id: 'copilot', label: 'GitHub Copilot', bin: 'copilot', penAgent: 'copilot', installed: true }
 ]
 
-const AGENT_MODELS: Record<string, ModelOption[]> = {
-  agy: [
-    { id: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)' },
-    { id: 'gemini-4-hydrogen-xhigh', label: 'Gemini 4 Hydrogen (XHigh)' },
-    { id: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)' },
-    { id: 'gemini-4-hydrogen-low', label: 'Gemini 4 Hydrogen (Low)' },
-    { id: 'gemini-3.8-flash-high', label: 'Gemini 3.8 Flash (High)' },
-    { id: 'gemini-3.8-flash-medium', label: 'Gemini 3.8 Flash (Medium)' },
-    { id: 'gemini-3.8-flash-low', label: 'Gemini 3.8 Flash (Low)' },
-    { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6 (Thinking)' },
-    { id: 'claude-opus-4-6-thinking', label: 'Claude Opus 4.6 (Thinking)' },
-    { id: 'gpt-oss-120b-medium', label: 'GPT-OSS 120B (Medium)' }
-  ],
-  claude: [
-    { id: 'claude-opus-5-5', label: 'claude-opus-5-5 (default)' },
-    { id: 'claude-sonnet-5-5', label: 'claude-sonnet-5-5' },
-    { id: 'claude-opus-4-7', label: 'claude-opus-4-7' },
-    { id: 'claude-sonnet-4-6', label: 'claude-sonnet-4-6' },
-    { id: 'claude-haiku-5-5', label: 'claude-haiku-5-5' },
-    { id: 'claude-fable-5-2', label: 'claude-fable-5-2' }
-  ],
-  codex: [
-    { id: 'gpt-6.1-terra', label: 'gpt-6.1-terra (default)' },
-    { id: 'gpt-6.2-astra', label: 'gpt-6.2-astra' },
-    { id: 'gpt-6.1-sol', label: 'gpt-6.1-sol' },
-    { id: 'gpt-5.5', label: 'gpt-5.5' }
-  ],
-  gemini: [
-    { id: 'gemini-3.5-pro', label: 'gemini-3.5-pro' },
-    { id: 'gemini-3.5-flash', label: 'gemini-3.5-flash' }
-  ],
-  copilot: [
-    { id: 'claude-sonnet-4.5', label: 'claude-sonnet-4.5' },
-    { id: 'gpt-5', label: 'gpt-5' },
-    { id: 'gemini-2.5-pro', label: 'gemini-2.5-pro' }
-  ],
-  opencode: [
-    { id: 'anthropic/claude-sonnet-4.5', label: 'anthropic/claude-sonnet-4.5' },
-    { id: 'openai/gpt-5', label: 'openai/gpt-5' }
-  ],
-  kilo: [
-    { id: 'anthropic/claude-sonnet-4.5', label: 'anthropic/claude-sonnet-4.5' },
-    { id: 'openai/gpt-5', label: 'openai/gpt-5' }
-  ],
-  cursor: [
-    { id: 'claude-4-sonnet', label: 'claude-4-sonnet' },
-    { id: 'gpt-5', label: 'gpt-5' }
-  ]
-}
+const AGENT_MODELS: Record<string, ModelOption[]> = {}
+const AGENT_MODEL_ERRORS: Record<string, string> = {}
 
 function groupModels(models: ModelOption[]): GroupedModel[] {
   const groups = new Map<string, GroupedModel>()
@@ -148,11 +101,12 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
   let selectedAgentId = options.initialState?.agentId || 'claude'
   let executionMode: 'canvas' | 'terminal' = options.initialState?.executionMode || 'canvas'
   let selectedEffort: EffortLevel = options.initialState?.effort || 'medium'
-  const initialModels = AGENT_MODELS[selectedAgentId] ?? AGENT_MODELS.claude
+  const initialModels = AGENT_MODELS[selectedAgentId] ?? []
   let selectedModel =
-    options.initialState?.model && initialModels.some((m) => m.id === options.initialState?.model)
+    options.initialState?.model && (initialModels.length === 0 || initialModels.some((m) => m.id === options.initialState?.model))
       ? options.initialState.model
-      : initialModels[0].id
+      : initialModels[0]?.id ?? ''
+  let modelsLoading = false
   let chatBusy = false
 
   const dock = document.createElement('div')
@@ -208,28 +162,50 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
     const agent = getActiveAgent()
     const group = getActiveGroup()
     chatPickerIcon.innerHTML = AGENT_SVGS[agent.id] ?? ''
-    const modelText = group ? group.baseName : selectedModel || 'default'
+    const modelText = modelsLoading ? 'Loading…' : group ? group.baseName : selectedModel || 'Select model'
     const effortShort = EFFORT_LABELS.find((e) => e.key === selectedEffort)?.short ?? 'Med'
     const hasEfforts = group ? Object.keys(group.efforts).length > 0 : false
     const modeTag = executionMode === 'terminal' ? ' (Term)' : ''
     chatPickerLabel.innerHTML =
       `<span style="font-weight:600;">${agent.label}${modeTag}</span>` +
       `<span style="opacity:0.45;margin:0 4px;">·</span>` +
-      `<span style="opacity:0.8;">${modelText}${hasEfforts ? ` ${effortShort}` : ''}</span>`
+      `<span style="opacity:0.8;">${modelText}${hasEfforts && !modelsLoading ? ` ${effortShort}` : ''}</span>`
   }
 
-  const refreshModelsForAgent = async (agentId: string) => {
+  const refreshModelsForAgent = async (agentId: string, force = false) => {
+    if (!force && AGENT_MODELS[agentId]) return
+    modelsLoading = true
+    delete AGENT_MODEL_ERRORS[agentId]
+    if (selectedAgentId === agentId) {
+      renderPickerButton()
+      if (chatPickerPopover.classList.contains('open')) renderPickerPopover()
+    }
     try {
-      const res = (await orca.plugin.request('pen.listModels', { agentId })) as { models?: ModelOption[] }
-      if (res?.models?.length) {
-        AGENT_MODELS[agentId] = res.models
-        if (selectedAgentId === agentId && !res.models.some((m) => m.id === selectedModel)) {
-          selectedModel = res.models[0].id
-          renderPickerButton()
+      const res = (await orca.plugin.request('pen.listModels', { agentId })) as {
+        models?: ModelOption[]
+        error?: string
+      }
+      AGENT_MODELS[agentId] = res?.models ?? []
+      if (res?.error) AGENT_MODEL_ERRORS[agentId] = res.error
+      if (selectedAgentId === agentId) {
+        const list = AGENT_MODELS[agentId]
+        if (list.length > 0 && !list.some((m) => m.id === selectedModel)) {
+          selectedModel = list[0].id
           options.onStateChange?.()
+        } else if (list.length === 0) {
+          selectedModel = ''
         }
       }
-    } catch {}
+    } catch (err) {
+      AGENT_MODELS[agentId] = []
+      AGENT_MODEL_ERRORS[agentId] = err instanceof Error ? err.message : 'Failed to load models'
+    } finally {
+      modelsLoading = false
+      if (selectedAgentId === agentId) {
+        renderPickerButton()
+        if (chatPickerPopover.classList.contains('open')) renderPickerPopover()
+      }
+    }
   }
 
   const renderPickerPopover = () => {
@@ -273,7 +249,7 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
         renderPickerButton()
         renderPickerPopover()
         options.onStateChange?.()
-        await refreshModelsForAgent(agent.id)
+        await refreshModelsForAgent(agent.id, true)
       }
       rail.appendChild(btn)
     }
@@ -305,8 +281,13 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
     searchRow.innerHTML = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>`
     const searchInput = document.createElement('input')
     searchInput.className = 'model-search-input'
-    searchInput.placeholder = 'Search models...'
-    searchRow.appendChild(searchInput)
+    searchInput.placeholder = `Search ${activeAgent.label} models...`
+    const refreshBtn = document.createElement('button')
+    refreshBtn.className = 'icon-btn-sm'
+    refreshBtn.title = 'Refresh models'
+    refreshBtn.innerHTML = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>`
+    refreshBtn.onclick = () => void refreshModelsForAgent(selectedAgentId, true)
+    searchRow.append(searchInput, refreshBtn)
     rightCol.appendChild(searchRow)
 
     const listEl = document.createElement('div')
@@ -316,10 +297,15 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
     const allGroups = groupModels(AGENT_MODELS[selectedAgentId] ?? [])
     const renderItems = (query: string) => {
       listEl.innerHTML = ''
+      if (modelsLoading) {
+        listEl.innerHTML = `<div style="flex:1;display:flex;align-items:center;justify-content:center;gap:8px;padding:24px 10px;font-size:12px;opacity:0.65;"><span class="chat-spinner visible"></span><span>Loading models…</span></div>`
+        return
+      }
       const q = query.trim().toLowerCase()
       const filtered = q ? allGroups.filter((g) => g.baseName.toLowerCase().includes(q)) : allGroups
       if (filtered.length === 0) {
-        listEl.innerHTML = `<div style="padding:10px;font-size:12px;opacity:0.55;text-align:center;">No matching models</div>`
+        const errText = AGENT_MODEL_ERRORS[selectedAgentId]
+        listEl.innerHTML = `<div style="padding:18px 10px;font-size:12px;opacity:0.6;text-align:center;">${errText ? errText.slice(0, 120) : 'No available models'}</div>`
         return
       }
       const activeGroup = getActiveGroup()

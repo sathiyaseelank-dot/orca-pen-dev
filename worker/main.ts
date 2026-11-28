@@ -167,38 +167,35 @@ export default function activate(orca: OrcaWorkerApi) {
     const agentId = input?.agentId || input?.provider || 'claude'
 
     if (agentId === 'agy') {
-      const res = await runCmd('agy', ['models'])
+      const bin = (await findBinary('agy')) ?? 'agy'
+      const res = await runCmd(bin, ['models'])
       const clean = stripAnsi(res.stdout)
       const models: ModelOption[] = []
       for (const line of clean.split('\n')) {
         const m = line.trim().match(/^([a-zA-Z0-9._-]+)\s{2,}(.+)$/)
-        if (m) {
-          models.push({ id: m[1], label: m[2].trim() })
-        }
+        if (m) models.push({ id: m[1], label: m[2].trim() })
       }
-      return { models: models.length > 0 ? models : FALLBACK_MODELS.agy }
+      return { models, ...(res.code !== 0 && models.length === 0 ? { error: res.stderr.trim() } : {}) }
     }
 
-    if (agentId === 'opencode') {
-      const opencodeBin = (await findBinary('opencode')) ?? 'opencode'
-      const res = await runCmd(opencodeBin, ['models'])
-      if (res.code === 0) {
-        const models: ModelOption[] = []
-        for (const line of stripAnsi(res.stdout).split('\n')) {
-          const trimmed = line.trim()
-          if (trimmed && !trimmed.startsWith('Available') && /^[a-zA-Z0-9._/-]+$/.test(trimmed)) {
-            models.push({ id: trimmed, label: trimmed })
-          }
+    if (agentId === 'opencode' || agentId === 'kilo') {
+      const bin = (await findBinary(agentId)) ?? agentId
+      const res = await runCmd(bin, ['models'])
+      const models: ModelOption[] = []
+      for (const line of stripAnsi(res.stdout).split('\n')) {
+        const trimmed = line.trim()
+        if (trimmed && !trimmed.startsWith('Available') && /^[a-zA-Z0-9._:/~-]+$/.test(trimmed)) {
+          models.push({ id: trimmed, label: trimmed })
         }
-        if (models.length > 0) return { models }
       }
+      return { models, ...(res.code !== 0 && models.length === 0 ? { error: (res.stderr || res.stdout).trim() } : {}) }
     }
 
-    if (agentId === 'claude' || agentId === 'codex' || agentId === 'gemini' || agentId === 'opencode') {
-      const penAgent = agentId === 'gemini' ? 'google' : agentId === 'opencode' ? 'openrouter' : agentId
+    if (agentId === 'claude' || agentId === 'codex' || agentId === 'gemini') {
+      const penAgent = agentId === 'gemini' ? 'google' : agentId
       const res = await runCmd('pen', ['--list-models', '--agent', penAgent])
+      const models: ModelOption[] = []
       if (res.code === 0) {
-        const models: ModelOption[] = []
         for (const line of res.stdout.split('\n')) {
           const m = line.match(/^\s{2}([a-zA-Z0-9._-]+)(?:\s+(.*))?$/)
           if (m) {
@@ -206,11 +203,11 @@ export default function activate(orca: OrcaWorkerApi) {
             models.push({ id: m[1], label: desc && desc.includes('default') ? `${m[1]} (default)` : m[1] })
           }
         }
-        if (models.length > 0) return { models }
       }
+      return { models, ...(models.length === 0 ? { error: (res.stderr || res.stdout).trim() } : {}) }
     }
 
-    return { models: FALLBACK_MODELS[agentId] ?? FALLBACK_MODELS.claude }
+    return { models: FALLBACK_MODELS[agentId] ?? [] }
   })
 
   orca.panels.handle('pen.generate', async (rawInput) => {
