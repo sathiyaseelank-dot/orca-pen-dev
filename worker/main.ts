@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve, sep } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 
 interface GenerateInput {
@@ -31,10 +31,147 @@ interface JobRecord {
   summary?: string
   error?: string
   child?: ChildProcess
+  cancelFn?: () => void
 }
 
 const jobsById = new Map<string, JobRecord>()
 const latestJobByDoc = new Map<string, string>()
+
+interface AgyAcpSession {
+  docKey: string
+  dir: string
+  filePath: string
+  proc: ChildProcess
+  sessionId: string
+  nextRpcId: number
+  pending: Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>
+  onUpdate?: (update: Record<string, unknown>) => void
+}
+
+const agySessionsByDoc = new Map<string, AgyAcpSession>()
+
+type PermissionParams = {
+  options?: Array<{ optionId?: string; kind?: string }>
+  toolCall?: { kind?: string; locations?: Array<{ path?: string }> }
+}
+
+// Only allow reads/edits whose every target path stays inside the session temp dir.
+// Shell, network, fetch and anything else is rejected.
+function isSafeToolCall(toolCall: PermissionParams['toolCall'], dir: string): boolean {
+  if (!toolCall || (toolCall.kind !== 'read' && toolCall.kind !== 'edit')) return false
+  const locs = toolCall.locations ?? []
+  if (locs.length === 0) return false
+  const root = resolve(dir) + sep
+  return locs.every((l) => typeof l.path === 'string' && (resolve(dir, l.path) + sep).startsWith(root))
+}
+
+// Minimal environment: enough for agy to find its binary and its login under HOME.
+function agyEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { PATH: SEARCH_PATH, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' }
+  for (const k of ['HOME', 'USER', 'LANG', 'TERM', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_RUNTIME_DIR']) {
+    if (process.env[k]) env[k] = process.env[k]
+  }
+  return env
+}
+
+async function getOrCreateAgySession(docKey: string): Promise<AgyAcpSession> {
+  const existing = agySessionsByDoc.get(docKey)
+  if (existing && !existing.proc.killed && existing.proc.exitCode === null) {
+    return existing
+  }
+
+  const bin = (await findBinary('agy')) ?? 'agy'
+  const dir = existing?.dir ?? (await mkdtemp(join(tmpdir(), 'orca-pen-agy-')))
+  const filePath = join(dir, 'design.pen')
+
+  const proc = spawn(bin, ['acp'], {
+    cwd: dir,
+    env: agyEnv(),
+    stdio: ['pipe', 'pipe', 'pipe']
+  })
+
+  const session: AgyAcpSession = {
+    docKey,
+    dir,
+    filePath,
+    proc,
+    sessionId: '',
+    nextRpcId: 1,
+    pending: new Map()
+  }
+
+  let buf = ''
+  proc.stdout?.on('data', (chunk: Buffer) => {
+    buf += chunk.toString()
+    const lines = buf.split('\n')
+    buf = lines.pop() ?? ''
+    for (const line of lines) {
+      if (!line.trim()) continue
+      try {
+        const msg = JSON.parse(line) as {
+          id?: number
+          method?: string
+          params?: Record<string, unknown>
+          result?: unknown
+          error?: { message?: string }
+        }
+        if (typeof msg.id === 'number' && !msg.method) {
+          const waiter = session.pending.get(msg.id)
+          if (waiter) {
+            session.pending.delete(msg.id)
+            if (msg.error) waiter.reject(new Error(msg.error.message || 'ACP error'))
+            else waiter.resolve(msg.result)
+          }
+        } else if (msg.method === 'session/request_permission' && typeof msg.id === 'number') {
+          const params = msg.params as PermissionParams | undefined
+          const opt = isSafeToolCall(params?.toolCall, dir)
+            ? params?.options?.find((o) => o.kind === 'allow_once')
+            : params?.options?.find((o) => o.kind === 'reject_once')
+          proc.stdin?.write(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: msg.id,
+              result: opt?.optionId
+                ? { outcome: { outcome: 'selected', optionId: opt.optionId } }
+                : { outcome: { outcome: 'cancelled' } }
+            }) + '\n'
+          )
+        } else if (msg.method === 'session/update' && msg.params) {
+          const update = (msg.params as { update?: Record<string, unknown> }).update
+          if (update) session.onUpdate?.(update)
+        }
+      } catch {}
+    }
+  })
+
+  proc.on('close', () => {
+    for (const waiter of session.pending.values()) {
+      waiter.reject(new Error('Antigravity ACP process exited'))
+    }
+    session.pending.clear()
+    if (agySessionsByDoc.get(docKey) === session) {
+      agySessionsByDoc.delete(docKey)
+    }
+  })
+
+  const rpc = (method: string, params: Record<string, unknown>): Promise<unknown> => {
+    const id = session.nextRpcId++
+    return new Promise((resolve, reject) => {
+      session.pending.set(id, { resolve, reject })
+      proc.stdin?.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
+    })
+  }
+
+  await rpc('initialize', {
+    protocolVersion: 1,
+    clientCapabilities: {},
+    clientInfo: { name: 'orca-pen-dev', version: '0.1.0' }
+  })
+  const created = (await rpc('session/new', { cwd: dir, mcpServers: [] })) as { sessionId?: string }
+  session.sessionId = created.sessionId ?? ''
+  agySessionsByDoc.set(docKey, session)
+  return session
+}
 
 export interface ModelOption {
   id: string
@@ -264,6 +401,12 @@ export default function activate(orca: OrcaWorkerApi) {
   orca.panels.handle('pen.cancelGenerate', async (rawInput) => {
     const jobId = (rawInput as { jobId?: string })?.jobId
     const job = jobId ? jobsById.get(jobId) : undefined
+    if (job?.cancelFn) {
+      job.cancelFn()
+      job.status = 'error'
+      job.error = 'Cancelled'
+      return { cancelled: true }
+    }
     if (job?.child) {
       job.child.kill('SIGTERM')
       job.status = 'error'
@@ -290,6 +433,144 @@ export default function activate(orca: OrcaWorkerApi) {
       if (typeof parsedInit?.fileToken === 'string') initialFileToken = parsedInit.fileToken
     } catch {}
     await writeFile(filePath, initialJson, 'utf8')
+
+    // Persistent ACP session path for Antigravity
+    if (input.agentId === 'agy') {
+      const record: JobRecord = {
+        jobId,
+        docKey,
+        status: 'running',
+        startedAt: Date.now(),
+        logs: [`Antigravity (${input.model || 'default'})…`],
+        activities: []
+      }
+      jobsById.set(jobId, record)
+      latestJobByDoc.set(docKey, jobId)
+
+      void (async () => {
+        let lastContent = initialJson
+        let watcher: ReturnType<typeof setInterval> | undefined
+        try {
+          const session = await getOrCreateAgySession(docKey)
+          await writeFile(session.filePath, initialJson, 'utf8')
+
+          const acpRpc = (method: string, params: Record<string, unknown>): Promise<unknown> => {
+            const id = session.nextRpcId++
+            return new Promise((resolve, reject) => {
+              session.pending.set(id, { resolve, reject })
+              session.proc.stdin?.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
+            })
+          }
+
+          record.cancelFn = () => {
+            session.proc.stdin?.write(
+              JSON.stringify({
+                jsonrpc: '2.0',
+                method: 'session/cancel',
+                params: { sessionId: session.sessionId }
+              }) + '\n'
+            )
+          }
+
+          if (input.model) {
+            await acpRpc('session/set_model', {
+              sessionId: session.sessionId,
+              modelId: input.model
+            }).catch(() => {})
+          }
+
+          let agyResponseText = ''
+          let seenThought = false
+          const seenToolIds = new Set<string>()
+          const postProgress = (line: string, activity?: JobActivity) => {
+            const clean = stripAnsi(line).trim()
+            if (!clean) return
+            record.logs.push(clean)
+            if (record.logs.length > 60) record.logs.shift()
+            if (activity) record.activities.push(activity)
+            orca.panels.post('pen.jobProgress', {
+              jobId,
+              docKey,
+              line: clean,
+              activity,
+              startedAt: record.startedAt,
+              activities: record.activities
+            })
+          }
+
+          session.onUpdate = (update) => {
+            const kind = String(update.sessionUpdate ?? '')
+            if (kind === 'agent_thought_chunk') {
+              if (!seenThought) {
+                seenThought = true
+                postProgress('Antigravity: thinking…', { kind: 'reasoning', label: 'Reasoning' })
+              }
+            } else if (kind === 'agent_message_chunk') {
+              const content = update.content as { text?: string } | undefined
+              if (content?.text) agyResponseText += content.text
+            } else if (kind === 'tool_call' || kind === 'tool_call_update') {
+              const toolId = String(update.toolCallId ?? '')
+              const title = String(update.title ?? update.kind ?? 'tool')
+              if (toolId && !seenToolIds.has(toolId)) {
+                seenToolIds.add(toolId)
+                const isEdit = /write|edit|patch|file/i.test(title)
+                const isCmd = /command|shell|bash|run/i.test(title)
+                postProgress(`Antigravity: ${title}`, {
+                  kind: isEdit ? 'edit' : isCmd ? 'command' : 'tool',
+                  label: title
+                })
+              }
+            }
+          }
+
+          watcher = setInterval(async () => {
+            try {
+              const current = await readFile(session.filePath, 'utf8')
+              if (current !== lastContent) {
+                lastContent = current
+                const withToken = preserveFileToken(current, initialFileToken)
+                JSON.parse(withToken)
+                record.documentJson = withToken
+                orca.panels.post('pen.jobDocument', { jobId, docKey, documentJson: withToken })
+              }
+            } catch {}
+          }, 1200)
+
+          await acpRpc('session/prompt', {
+            sessionId: session.sessionId,
+            prompt: [{ type: 'text', text: buildPenDesignPrompt(session.filePath, input.prompt) }]
+          })
+
+          clearInterval(watcher)
+          session.onUpdate = undefined
+          const finalDocRaw = await readFile(session.filePath, 'utf8')
+          const finalDoc = preserveFileToken(finalDocRaw, initialFileToken)
+          const summary = agyResponseText.trim().slice(-1200) || `Updated canvas with ${input.model || 'Antigravity'}.`
+          record.status = 'done'
+          record.documentJson = finalDoc
+          record.summary = summary
+          orca.panels.post('pen.jobDone', {
+            jobId,
+            docKey,
+            ok: true,
+            documentJson: finalDoc,
+            summary,
+            durationMs: Date.now() - record.startedAt,
+            activities: record.activities
+          })
+        } catch (err) {
+          if (watcher) clearInterval(watcher)
+          const msg = err instanceof Error ? err.message : 'Antigravity ACP error'
+          record.status = 'error'
+          record.error = msg
+          orca.panels.post('pen.jobDone', { jobId, docKey, ok: false, error: msg })
+        } finally {
+          await rm(dir, { recursive: true, force: true }).catch(() => {})
+        }
+      })()
+
+      return { ok: true, jobId }
+    }
 
     // Resolve command & args
     let bin = 'pen'

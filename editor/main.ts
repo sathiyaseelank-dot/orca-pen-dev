@@ -411,30 +411,30 @@ style.textContent = `
     display: flex; flex-direction: column; gap: 6px;
   }
   .chat-work-wrap {
-    display: flex; flex-direction: column; gap: 4px;
-    font-size: 12px; color: var(--orca-muted-foreground, #71717a);
+    display: flex; flex-direction: column; gap: 3px;
+    font-size: 11.5px; color: var(--orca-muted-foreground, #71717a);
   }
   .chat-work-toggle {
     display: inline-flex; align-items: center; gap: 5px;
-    background: none; border: none; padding: 2px 0; cursor: pointer;
-    color: inherit; font-family: inherit; font-size: 12px; text-align: left;
+    background: none; border: none; padding: 1px 0; cursor: pointer;
+    color: inherit; font-family: inherit; font-size: 11.5px; font-weight: 500; text-align: left;
   }
   .chat-work-toggle:hover { color: var(--orca-foreground, #18181b); }
   .chat-work-divider {
-    height: 1px; background: var(--orca-border, rgba(128,128,128,0.16));
-    margin: 2px 0 4px;
+    height: 1px; background: var(--orca-border, rgba(128,128,128,0.14));
+    margin: 3px 0 5px;
   }
   .chat-work-body {
-    display: none; flex-direction: column; gap: 4px; padding-left: 2px;
+    display: none; flex-direction: column; gap: 3px; padding-left: 2px;
   }
   .chat-work-wrap.open .chat-work-body { display: flex; }
   .chat-work-list {
-    display: none; flex-direction: column; gap: 3px; padding: 2px 0 4px 12px;
+    display: none; flex-direction: column; gap: 2px; padding: 2px 0 4px 10px;
   }
   .chat-work-body.list-open .chat-work-list { display: flex; }
   .chat-work-item {
-    display: flex; align-items: center; gap: 7px; font-size: 11.5px;
-    color: var(--orca-muted-foreground, #71717a); min-width: 0;
+    display: flex; align-items: center; gap: 6px; font-size: 11px;
+    color: var(--orca-muted-foreground, #71717a); min-width: 0; line-height: 1.35;
   }
   .chat-work-item-label {
     font-weight: 500; color: var(--orca-foreground, #3f3f46); white-space: nowrap;
@@ -442,32 +442,33 @@ style.textContent = `
   .chat-work-item-detail {
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0.78;
   }
-  .chat-work-answer { white-space: pre-wrap; }
+  .chat-work-answer { white-space: pre-wrap; font-size: 13px; line-height: 1.5; }
   .chat-msg.error {
     align-self: flex-start; max-width: 94%;
     color: #ef4444; background: rgba(239,68,68,0.08);
     padding: 7px 11px; border-radius: 12px; font-size: 12.5px;
   }
   .chat-live-bar {
-    display: none; flex-direction: column; gap: 6px;
-    padding: 6px 10px; border-radius: 12px;
-    background: var(--orca-muted, rgba(128,128,128,0.08));
-    font-size: 12px; color: var(--orca-muted-foreground, #52525b);
+    display: none; flex-direction: column; gap: 5px;
+    padding: 6px 10px; border-radius: 10px;
+    background: var(--orca-muted, rgba(128,128,128,0.06));
+    border: 1px solid var(--orca-border, rgba(128,128,128,0.14));
+    font-size: 11.5px; color: var(--orca-muted-foreground, #52525b);
   }
   .chat-live-bar.visible { display: flex; }
   .chat-live-head {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
   }
   .chat-live-toggle {
-    display: inline-flex; align-items: center; gap: 7px; min-width: 0; flex: 1;
+    display: inline-flex; align-items: center; gap: 6px; min-width: 0; flex: 1;
     background: none; border: none; padding: 0; cursor: pointer;
-    color: inherit; font-family: inherit; font-size: 12px; text-align: left;
+    color: inherit; font-family: inherit; font-size: 11.5px; font-weight: 500; text-align: left;
   }
   .chat-live-toggle:hover { color: var(--orca-foreground, #18181b); }
   .chat-live-drawer {
-    display: none; flex-direction: column; gap: 4px;
-    border-top: 1px solid var(--orca-border, rgba(128,128,128,0.16));
-    padding-top: 6px; max-height: 150px; overflow-y: auto;
+    display: none; flex-direction: column; gap: 3px;
+    border-top: 1px solid var(--orca-border, rgba(128,128,128,0.14));
+    padding-top: 5px; max-height: 110px; overflow-y: auto;
   }
   .chat-live-bar.live-open .chat-live-drawer { display: flex; }
   .chat-input-shell {
