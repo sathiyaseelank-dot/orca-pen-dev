@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { join, resolve, sep } from 'node:path'
+import { join } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 
 interface GenerateInput {
@@ -55,14 +55,13 @@ type PermissionParams = {
   toolCall?: { kind?: string; locations?: Array<{ path?: string }> }
 }
 
-// Only allow reads/edits whose every target path stays inside the session temp dir.
-// Shell, network, fetch and anything else is rejected.
-function isSafeToolCall(toolCall: PermissionParams['toolCall'], dir: string): boolean {
+// Only allow reads/edits that target exactly the session's design.pen file.
+// Shell, network, fetch, other paths and anything else is rejected.
+function isSafeToolCall(toolCall: PermissionParams['toolCall'], filePath: string): boolean {
   if (!toolCall || (toolCall.kind !== 'read' && toolCall.kind !== 'edit')) return false
   const locs = toolCall.locations ?? []
   if (locs.length === 0) return false
-  const root = resolve(dir) + sep
-  return locs.every((l) => typeof l.path === 'string' && (resolve(dir, l.path) + sep).startsWith(root))
+  return locs.every((l) => typeof l.path === 'string' && l.path === filePath)
 }
 
 // Minimal environment: enough for agy to find its binary and its login under HOME.
@@ -124,7 +123,7 @@ async function getOrCreateAgySession(docKey: string): Promise<AgyAcpSession> {
           }
         } else if (msg.method === 'session/request_permission' && typeof msg.id === 'number') {
           const params = msg.params as PermissionParams | undefined
-          const opt = isSafeToolCall(params?.toolCall, dir)
+          const opt = isSafeToolCall(params?.toolCall, filePath)
             ? params?.options?.find((o) => o.kind === 'allow_once')
             : params?.options?.find((o) => o.kind === 'reject_once')
           proc.stdin?.write(
