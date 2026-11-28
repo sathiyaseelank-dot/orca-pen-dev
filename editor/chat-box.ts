@@ -151,8 +151,9 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
         <div class="chat-handle-pill"></div>
       </div>
       <div class="chat-history" id="chat-history"></div>
-      <div class="chat-input-shell">
-        <textarea class="chat-input" id="chat-input" rows="1" placeholder="Ask anything, describe a design or edit (@selected supported)..."></textarea>
+      <div class="chat-input-shell" style="position:relative;">
+        <div class="chat-popover slash-commands-popover" id="chat-slash-popover"></div>
+        <textarea class="chat-input" id="chat-input" rows="1" placeholder="Describe a design, edit, or type / for commands (@selected supported)..."></textarea>
         <div class="chat-bar">
           <div class="chat-bar-left">
             <button class="icon-btn-sm" id="chat-attach-btn" title="Mention selected node (@selected)">+</button>
@@ -184,6 +185,7 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
   const chatPickerIcon = dock.querySelector('#chat-picker-icon') as HTMLElement
   const chatPickerLabel = dock.querySelector('#chat-picker-label') as HTMLElement
   const chatPickerPopover = dock.querySelector('#chat-picker-popover') as HTMLElement
+  const chatSlashPopover = dock.querySelector('#chat-slash-popover') as HTMLElement
   const chatSend = dock.querySelector('#chat-send') as HTMLButtonElement
 
   const syncEffortFromModel = (modelId: string) => {
@@ -454,8 +456,181 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
     void refreshInstalledAgents()
   })
 
+  interface SlashCommand {
+    name: string
+    description: string
+    argumentHint?: string
+    execute?: (arg?: string) => void | Promise<void>
+  }
+
+  const SLASH_COMMANDS: SlashCommand[] = [
+    {
+      name: '/clear',
+      description: 'Clear chat conversation history',
+      execute: async () => {
+        if (chatDocKey) {
+          await orca.plugin.request('pen.chatClear', { docKey: chatDocKey }).catch(() => {})
+        }
+        turns = []
+        expanded = false
+        renderHistory()
+        setBusy(false)
+      }
+    },
+    {
+      name: '/outline',
+      description: 'Show canvas hierarchy and node IDs',
+      execute: () => {
+        const doc = options.getDocument()
+        const outlineText = buildDocumentOutline(doc, 3)
+        const turn: ChatTurn = {
+          id: `local-${Date.now()}`,
+          prompt: '/outline',
+          agentId: selectedAgentId,
+          model: selectedModel,
+          startedAt: Date.now(),
+          endedAt: Date.now(),
+          status: 'done',
+          items: [
+            {
+              type: 'text',
+              id: `item-${Date.now()}`,
+              text: `**Canvas Hierarchy**:\n\`\`\`text\n${outlineText}\n\`\`\``
+            }
+          ]
+        }
+        upsertTurn(turn)
+      }
+    },
+    {
+      name: '/help',
+      description: 'List available commands and shortcuts',
+      execute: () => {
+        const helpContent = [
+          '### Available Slash Commands',
+          '- `/clear` - Clear conversation history and reset chat transcript',
+          '- `/outline` - Display canvas screen hierarchy, node IDs, and sizes',
+          '- `/model` - Open agent and model selector popover',
+          '- `/pen-design <request>` - Send prompt with strict screen-preservation rules',
+          '- `/reset` - Re-sync conversation and state from worker',
+          '- `/help` - Show this commands reference',
+          '',
+          '### Canvas Shortcuts & Tips',
+          '- `@selected` or click `+` - Mention the selected canvas element',
+          '- Type `/` - Open the slash commands menu',
+          '- `Enter` - Send message, `Shift + Enter` - New line'
+        ].join('\n')
+        const turn: ChatTurn = {
+          id: `local-${Date.now()}`,
+          prompt: '/help',
+          agentId: selectedAgentId,
+          model: selectedModel,
+          startedAt: Date.now(),
+          endedAt: Date.now(),
+          status: 'done',
+          items: [{ type: 'text', id: `item-${Date.now()}`, text: helpContent }]
+        }
+        upsertTurn(turn)
+      }
+    },
+    {
+      name: '/model',
+      description: 'Open agent and model selector',
+      execute: () => {
+        chatPickerBtn.click()
+      }
+    },
+    {
+      name: '/reset',
+      description: 'Re-sync session state from worker',
+      execute: async () => {
+        await refreshFromWorker()
+      }
+    },
+    {
+      name: '/pen-design',
+      description: 'Design UI screens or components',
+      argumentHint: '<prompt>'
+    }
+  ]
+
+  let selectedSlashIndex = 0
+  let currentFilteredCommands: SlashCommand[] = []
+
+  const closeSlashPopover = () => {
+    chatSlashPopover.classList.remove('open')
+    chatSlashPopover.innerHTML = ''
+    currentFilteredCommands = []
+    selectedSlashIndex = 0
+  }
+
+  const renderSlashPopover = (commands: SlashCommand[], activeIdx: number) => {
+    currentFilteredCommands = commands
+    selectedSlashIndex = Math.max(0, Math.min(activeIdx, commands.length - 1))
+    chatSlashPopover.innerHTML = commands
+      .map((cmd, i) => {
+        const activeClass = i === selectedSlashIndex ? 'active' : ''
+        const hint = cmd.argumentHint ? `<span class="slash-item-hint">${cmd.argumentHint}</span>` : ''
+        return `
+          <button class="slash-item ${activeClass}" data-index="${i}">
+            <div>
+              <span class="slash-item-name">${cmd.name}</span>
+              ${hint}
+            </div>
+            <span class="slash-item-desc">${cmd.description}</span>
+          </button>
+        `
+      })
+      .join('')
+    chatSlashPopover.classList.add('open')
+
+    chatSlashPopover.querySelectorAll('.slash-item').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation()
+        const idx = Number((btn as HTMLElement).dataset.index)
+        const chosen = currentFilteredCommands[idx]
+        if (chosen) void selectSlashCommand(chosen)
+      })
+    })
+  }
+
+  const selectSlashCommand = async (cmd: SlashCommand) => {
+    if (cmd.execute && !cmd.argumentHint) {
+      chatInput.value = ''
+      chatInput.style.height = 'auto'
+      closeSlashPopover()
+      await cmd.execute()
+    } else {
+      chatInput.value = `${cmd.name} `
+      closeSlashPopover()
+      chatInput.focus()
+      updateChatSendState()
+    }
+  }
+
+  const updateSlashAutocomplete = () => {
+    const val = chatInput.value
+    if (val.startsWith('/') && !val.includes('\n')) {
+      const query = val.slice(1).split(' ')[0].toLowerCase()
+      const matches = SLASH_COMMANDS.filter(
+        (cmd) => cmd.name.slice(1).startsWith(query) || cmd.description.toLowerCase().includes(query)
+      )
+      if (matches.length > 0) {
+        renderSlashPopover(matches, 0)
+        return
+      }
+    }
+    closeSlashPopover()
+  }
+
+  chatInput.addEventListener('input', () => {
+    updateChatSendState()
+    updateSlashAutocomplete()
+  })
+
   window.addEventListener('click', () => {
     chatPickerPopover.classList.remove('open')
+    closeSlashPopover()
   })
 
   dock.querySelector('#chat-attach-btn')!.addEventListener('click', () => {
@@ -569,8 +744,42 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
   }
 
   const sendChatPrompt = async () => {
-    const rawPrompt = chatInput.value.trim()
+    let rawPrompt = chatInput.value.trim()
     if (!rawPrompt || chatBusy || options.isReadOnly()) return
+
+    closeSlashPopover()
+
+    // 1. Exact match for slash commands without arguments
+    const exactCmd = SLASH_COMMANDS.find((cmd) => cmd.name === rawPrompt)
+    if (exactCmd && exactCmd.execute) {
+      chatInput.value = ''
+      chatInput.style.height = 'auto'
+      await exactCmd.execute()
+      return
+    }
+
+    // 2. Command with arguments
+    if (rawPrompt.startsWith('/pen-design ')) {
+      rawPrompt = rawPrompt.slice('/pen-design '.length).trim()
+      if (!rawPrompt) return
+    } else if (rawPrompt.startsWith('/') && !rawPrompt.includes(' ')) {
+      const turn: ChatTurn = {
+        id: `local-${Date.now()}`,
+        prompt: rawPrompt,
+        agentId: selectedAgentId,
+        model: selectedModel,
+        startedAt: Date.now(),
+        endedAt: Date.now(),
+        status: 'error',
+        error: `Unknown command "${rawPrompt}". Type /help for available commands.`,
+        items: []
+      }
+      upsertTurn(turn)
+      chatInput.value = ''
+      chatInput.style.height = 'auto'
+      return
+    }
+
     const agent = getActiveAgent()
     chatInput.value = ''
     chatInput.style.height = 'auto'
@@ -618,6 +827,34 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
     else void sendChatPrompt()
   })
   chatInput.addEventListener('keydown', (e) => {
+    if (chatSlashPopover.classList.contains('open') && currentFilteredCommands.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault()
+        selectedSlashIndex = (selectedSlashIndex + 1) % currentFilteredCommands.length
+        renderSlashPopover(currentFilteredCommands, selectedSlashIndex)
+        return
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault()
+        selectedSlashIndex = (selectedSlashIndex - 1 + currentFilteredCommands.length) % currentFilteredCommands.length
+        renderSlashPopover(currentFilteredCommands, selectedSlashIndex)
+        return
+      }
+      if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+        e.preventDefault()
+        const chosen = currentFilteredCommands[selectedSlashIndex]
+        if (chosen) {
+          void selectSlashCommand(chosen)
+          return
+        }
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        closeSlashPopover()
+        return
+      }
+    }
+
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
       void sendChatPrompt()
