@@ -152,6 +152,7 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
   let liveActivities: ChatActivityItem[] = []
   let liveExpanded = false
   let liveTimer: number | null = null
+  let livePollTimer: number | null = null
 
   const dock = document.createElement('div')
   dock.className = 'chat-dock'
@@ -227,7 +228,8 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
             ? {
                 liveStartedAt,
                 liveLatestLine,
-                liveActivities: liveActivities.slice(-60)
+                liveActivities: liveActivities.slice(-60),
+                liveExpanded
               }
             : {})
         })
@@ -611,8 +613,50 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
 
   chatLiveToggle.addEventListener('click', () => {
     liveExpanded = !liveExpanded
+    saveChatSession()
     renderLiveDrawer()
   })
+
+  const applyJobSnapshot = (job: {
+    jobId: string
+    status: 'running' | 'done' | 'error'
+    startedAt?: number
+    logs: string[]
+    activities?: ChatActivityItem[]
+    documentJson?: string
+    summary?: string
+    error?: string
+  }) => {
+    if (job.status === 'running') {
+      activeJobId = job.jobId
+      const latest = job.logs[job.logs.length - 1] ?? (liveLatestLine || 'Working…')
+      const acts = job.activities && job.activities.length >= liveActivities.length ? job.activities : liveActivities
+      setRunningUi(true, latest, job.startedAt, acts)
+      saveChatSession()
+      if (job.documentJson) {
+        const parsed = parsePenDocument(job.documentJson)
+        if (parsed.ok) options.onApplyDocument(parsed.doc)
+      }
+      return
+    }
+    if (activeJobId === job.jobId) {
+      activeJobId = null
+      setRunningUi(false)
+      if (job.status === 'done' && job.documentJson) {
+        const parsed = parsePenDocument(job.documentJson)
+        if (parsed.ok) options.onApplyDocument(parsed.doc)
+        addMessage('assistant', job.summary || 'Updated canvas.', {
+          durationMs: job.startedAt ? Date.now() - job.startedAt : undefined,
+          activities: job.activities
+        })
+        expanded = true
+      } else if (job.status === 'error') {
+        addMessage('error', job.error ?? 'Generation failed')
+      }
+      saveChatSession()
+      renderHistory()
+    }
+  }
 
   const setRunningUi = (running: boolean, text = '', startedAt?: number, activities?: ChatActivityItem[]) => {
     chatBusy = running
@@ -627,11 +671,27 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
           chatLiveText.textContent = liveLatestLine ? `Working for ${elapsed} · ${liveLatestLine}` : `Working for ${elapsed}…`
         }, 1000)
       }
+      if (livePollTimer === null) {
+        livePollTimer = window.setInterval(async () => {
+          if (!activeJobId) return
+          try {
+            const res = (await orca.plugin.request('pen.getJobState', {
+              docKey: options.getDocKey(),
+              jobId: activeJobId
+            })) as { job?: Parameters<typeof applyJobSnapshot>[0] | null }
+            if (res?.job) applyJobSnapshot(res.job)
+          } catch {}
+        }, 2500)
+      }
       renderLiveDrawer()
     } else {
       if (liveTimer !== null) {
         clearInterval(liveTimer)
         liveTimer = null
+      }
+      if (livePollTimer !== null) {
+        clearInterval(livePollTimer)
+        livePollTimer = null
       }
       liveStartedAt = 0
       liveLatestLine = ''
@@ -844,6 +904,7 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
     let savedLiveStartedAt = 0
     let savedLiveLine = ''
     let savedLiveActivities: ChatActivityItem[] = []
+    let savedLiveExpanded = false
     try {
       const raw = localStorage.getItem(getChatStorageKey())
       if (raw) {
@@ -854,6 +915,7 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
           liveStartedAt?: number
           liveLatestLine?: string
           liveActivities?: ChatActivityItem[]
+          liveExpanded?: boolean
         }
         messages = Array.isArray(st.messages) ? st.messages : []
         expanded = Boolean(st.expanded)
@@ -861,6 +923,7 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
         savedLiveStartedAt = st.liveStartedAt ?? 0
         savedLiveLine = st.liveLatestLine ?? ''
         savedLiveActivities = Array.isArray(st.liveActivities) ? st.liveActivities : []
+        savedLiveExpanded = Boolean(st.liveExpanded)
       } else {
         messages = []
         expanded = false
@@ -869,6 +932,7 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
     } catch {}
     renderHistory()
     if (activeJobId) {
+      liveExpanded = savedLiveExpanded
       setRunningUi(true, savedLiveLine || 'Working…', savedLiveStartedAt || Date.now(), savedLiveActivities)
     } else {
       setRunningUi(false)
@@ -880,18 +944,7 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
         const res = (await orca.plugin.request('pen.getJobState', {
           docKey: options.getDocKey(),
           jobId: activeJobId
-        })) as {
-          job?: {
-            jobId: string
-            status: 'running' | 'done' | 'error'
-            startedAt?: number
-            logs: string[]
-            activities?: ChatActivityItem[]
-            documentJson?: string
-            summary?: string
-            error?: string
-          } | null
-        }
+        })) as { job?: Parameters<typeof applyJobSnapshot>[0] | null }
         const job = res?.job
         if (!job) {
           activeJobId = null
@@ -899,32 +952,8 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
           saveChatSession()
           return
         }
-        if (job.status === 'running') {
-          activeJobId = job.jobId
-          setRunningUi(true, job.logs[job.logs.length - 1] ?? (savedLiveLine || 'Working…'), job.startedAt, job.activities)
-          saveChatSession()
-          if (job.documentJson) {
-            const parsed = parsePenDocument(job.documentJson)
-            if (parsed.ok) options.onApplyDocument(parsed.doc)
-          }
-          return
-        }
-        if (activeJobId === job.jobId) {
-          activeJobId = null
-          setRunningUi(false)
-          if (job.status === 'done' && job.documentJson) {
-            const parsed = parsePenDocument(job.documentJson)
-            if (parsed.ok) options.onApplyDocument(parsed.doc)
-            addMessage('assistant', job.summary || 'Updated canvas.', {
-              durationMs: job.startedAt ? Date.now() - job.startedAt : undefined,
-              activities: job.activities
-            })
-            expanded = true
-          } else if (job.status === 'error') {
-            addMessage('error', job.error ?? 'Generation failed')
-          }
-          saveChatSession()
-          renderHistory()
+        if (job.status === 'running' || activeJobId === job.jobId) {
+          applyJobSnapshot(job)
           return
         }
         activeJobId = null
