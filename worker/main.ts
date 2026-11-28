@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -98,6 +98,18 @@ async function findBinary(bin: string): Promise<string | null> {
       return full
     } catch {}
   }
+  // Also check Orca's managed agent runtimes: ~/.config/orca/agent-runtimes/<bin>/<version>/<bin>
+  const runtimeDir = join(HOME, '.config/orca/agent-runtimes', bin)
+  try {
+    const versions = (await readdir(runtimeDir)).sort().reverse()
+    for (const ver of versions) {
+      const full = join(runtimeDir, ver, bin)
+      try {
+        await access(full, constants.X_OK)
+        return full
+      } catch {}
+    }
+  } catch {}
   return null
 }
 
@@ -165,6 +177,21 @@ export default function activate(orca: OrcaWorkerApi) {
         }
       }
       return { models: models.length > 0 ? models : FALLBACK_MODELS.agy }
+    }
+
+    if (agentId === 'opencode') {
+      const opencodeBin = (await findBinary('opencode')) ?? 'opencode'
+      const res = await runCmd(opencodeBin, ['models'])
+      if (res.code === 0) {
+        const models: ModelOption[] = []
+        for (const line of stripAnsi(res.stdout).split('\n')) {
+          const trimmed = line.trim()
+          if (trimmed && !trimmed.startsWith('Available') && /^[a-zA-Z0-9._/-]+$/.test(trimmed)) {
+            models.push({ id: trimmed, label: trimmed })
+          }
+        }
+        if (models.length > 0) return { models }
+      }
     }
 
     if (agentId === 'claude' || agentId === 'codex' || agentId === 'gemini' || agentId === 'opencode') {
