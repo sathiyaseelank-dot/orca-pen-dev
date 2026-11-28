@@ -467,6 +467,100 @@ const undoStack: PenDocument[] = []
 const redoStack: PenDocument[] = []
 let session: Awaited<ReturnType<typeof start>> | null = null
 let toastTimer: number | undefined
+let saveStateTimer: number | undefined
+
+const UI_STATE_KEY = 'orca-pen-dev:ui'
+
+function getDocStateKey(doc: PenDocument): string {
+  if (doc.fileToken) return `orca-pen-dev:doc:${doc.fileToken}`
+  const firstId = doc.children[0]?.id ?? 'empty'
+  const firstName = doc.children[0]?.name ?? ''
+  return `orca-pen-dev:doc:${firstId}:${firstName}:${doc.children.length}`
+}
+
+function saveUiState() {
+  try {
+    localStorage.setItem(
+      UI_STATE_KEY,
+      JSON.stringify({
+        leftCollapsed: panelLeft.classList.contains('collapsed'),
+        rightCollapsed: panelRight.classList.contains('collapsed'),
+        activeLeftTab
+      })
+    )
+  } catch {}
+}
+
+function restoreUiState() {
+  try {
+    const raw = localStorage.getItem(UI_STATE_KEY)
+    if (!raw) return
+    const st = JSON.parse(raw) as { leftCollapsed?: boolean; rightCollapsed?: boolean; activeLeftTab?: LeftTab }
+    if (st.leftCollapsed) panelLeft.classList.add('collapsed')
+    if (st.rightCollapsed) {
+      panelRight.classList.add('collapsed')
+      btnExpandRight.classList.add('visible')
+      zoomPill.classList.add('right-collapsed')
+    }
+    if (st.activeLeftTab) {
+      activeLeftTab = st.activeLeftTab
+      document.querySelectorAll('.left-tabs .tab-icon-btn').forEach((b) => {
+        b.classList.toggle('active', (b as HTMLElement).dataset.tab === activeLeftTab)
+      })
+    }
+  } catch {}
+}
+
+function saveDocState() {
+  clearTimeout(saveStateTimer)
+  saveStateTimer = window.setTimeout(() => {
+    try {
+      localStorage.setItem(
+        getDocStateKey(currentDoc),
+        JSON.stringify({
+          zoom,
+          panX,
+          panY,
+          selectedId,
+          expandedIds: Array.from(expandedIds),
+          activeTheme
+        })
+      )
+    } catch {}
+  }, 120)
+}
+
+function restoreDocState(doc: PenDocument): boolean {
+  try {
+    const raw = localStorage.getItem(getDocStateKey(doc))
+    if (!raw) return false
+    const st = JSON.parse(raw) as {
+      zoom?: number
+      panX?: number
+      panY?: number
+      selectedId?: string | null
+      expandedIds?: string[]
+      activeTheme?: ThemeMap
+    }
+    if (typeof st.zoom === 'number' && Number.isFinite(st.zoom)) zoom = st.zoom
+    if (typeof st.panX === 'number' && Number.isFinite(st.panX)) panX = st.panX
+    if (typeof st.panY === 'number' && Number.isFinite(st.panY)) panY = st.panY
+    if (Array.isArray(st.expandedIds)) {
+      expandedIds.clear()
+      for (const id of st.expandedIds) expandedIds.add(id)
+    }
+    if (st.selectedId && findNodeById(doc.children, st.selectedId)) {
+      selectedId = st.selectedId
+    }
+    if (st.activeTheme && typeof st.activeTheme === 'object') {
+      activeTheme = { ...activeTheme, ...st.activeTheme }
+    }
+    applyTransform()
+    return typeof st.zoom === 'number' && typeof st.panX === 'number' && typeof st.panY === 'number'
+  } catch {
+    return false
+  }
+}
 
 function showToast(msg: string) {
   statusToast.textContent = msg
@@ -480,6 +574,7 @@ function applyTransform() {
   viewport.style.backgroundPosition = `${panX}px ${panY}px`
   viewport.style.backgroundSize = `${20 * zoom}px ${20 * zoom}px`
   btnZoomReset.textContent = `${Math.round(zoom * 100)}%`
+  saveDocState()
 }
 
 function initDefaultTheme(doc: PenDocument) {
@@ -615,6 +710,7 @@ function renderLeftPanel() {
             e.stopPropagation()
             if (isExpanded) expandedIds.delete(node.id)
             else expandedIds.add(node.id)
+            saveDocState()
             renderLeftPanel()
           })
         }
@@ -1341,6 +1437,7 @@ function renderAll() {
   renderLeftPanel()
   renderCanvas()
   renderInspector()
+  saveDocState()
 }
 
 function deleteSelected() {
@@ -1576,6 +1673,7 @@ document.querySelectorAll('.left-tabs .tab-icon-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
     activeLeftTab = (btn as HTMLElement).dataset.tab as LeftTab
     document.querySelectorAll('.left-tabs .tab-icon-btn').forEach((b) => b.classList.toggle('active', b === btn))
+    saveUiState()
     renderLeftPanel()
   })
 })
@@ -1585,11 +1683,13 @@ const zoomPill = document.getElementById('zoom-pill')!
 
 function toggleLeftPanel() {
   panelLeft.classList.toggle('collapsed')
+  saveUiState()
 }
 function toggleRightPanel() {
   const collapsed = panelRight.classList.toggle('collapsed')
   btnExpandRight.classList.toggle('visible', collapsed)
   zoomPill.classList.toggle('right-collapsed', collapsed)
+  saveUiState()
 }
 document.getElementById('btn-toggle-layers')!.addEventListener('click', toggleLeftPanel)
 document.getElementById('btn-toggle-right')!.addEventListener('click', toggleRightPanel)
@@ -1779,20 +1879,28 @@ function fitToViewport() {
   applyTransform()
 }
 
-function loadFromText(text: string, autoFit = false) {
+function loadFromText(text: string, isInitialLoad = false) {
   const parsed = parsePenDocument(text)
+  let hasSavedView = false
   if (parsed.ok) {
     currentDoc = parsed.doc
     parseError = null
     initDefaultTheme(currentDoc)
-    if (selectedId && !findNodeById(currentDoc.children, selectedId)) selectedId = null
+    if (isInitialLoad) {
+      hasSavedView = restoreDocState(currentDoc)
+    } else if (selectedId && !findNodeById(currentDoc.children, selectedId)) {
+      selectedId = null
+    }
   } else {
     parseError = parsed.error
   }
   renderAll()
-  if (autoFit) requestAnimationFrame(() => fitToViewport())
+  if (isInitialLoad && !hasSavedView) {
+    requestAnimationFrame(() => fitToViewport())
+  }
 }
 
+restoreUiState()
 applyTransform()
 session = await start()
 loadFromText(session.value, true)
