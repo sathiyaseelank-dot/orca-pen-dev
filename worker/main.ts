@@ -7,9 +7,15 @@ import type { OrcaWorkerApi } from 'orca/worker'
 
 interface GenerateInput {
   prompt: string
+  agentId: string
   provider: string
   model: string
   documentJson: string
+}
+
+export interface ModelOption {
+  id: string
+  label: string
 }
 
 const SEARCH_PATH = `/home/inkyank-01/.local/bin:/home/inkyank-01/.npm-global/bin:/usr/local/bin:/usr/bin:/bin:${process.env.PATH ?? ''}`
@@ -17,12 +23,58 @@ const SEARCH_PATH = `/home/inkyank-01/.local/bin:/home/inkyank-01/.npm-global/bi
 const CLI_AGENTS = [
   { id: 'claude', label: 'Claude Code', bin: 'claude', penAgent: 'claude' },
   { id: 'codex', label: 'OpenAI Codex', bin: 'codex', penAgent: 'codex' },
-  { id: 'agy', label: 'Antigravity (agy)', bin: 'agy', penAgent: 'claude' },
-  { id: 'copilot', label: 'GitHub Copilot', bin: 'copilot', penAgent: 'codex' },
+  { id: 'agy', label: 'Antigravity (agy)', bin: 'agy', penAgent: 'agy' },
+  { id: 'copilot', label: 'GitHub Copilot', bin: 'copilot', penAgent: 'copilot' },
   { id: 'gemini', label: 'Gemini CLI', bin: 'gemini', penAgent: 'google' },
   { id: 'opencode', label: 'OpenCode', bin: 'opencode', penAgent: 'openrouter' },
-  { id: 'cursor', label: 'Cursor Agent', bin: 'cursor', penAgent: 'claude' }
+  { id: 'cursor', label: 'Cursor Agent', bin: 'cursor', penAgent: 'cursor' }
 ]
+
+const FALLBACK_MODELS: Record<string, ModelOption[]> = {
+  agy: [
+    { id: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)' },
+    { id: 'gemini-4-hydrogen-xhigh', label: 'Gemini 4 Hydrogen (XHigh)' },
+    { id: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)' },
+    { id: 'gemini-4-hydrogen-low', label: 'Gemini 4 Hydrogen (Low)' },
+    { id: 'gemini-3.8-flash-high', label: 'Gemini 3.8 Flash (High)' },
+    { id: 'gemini-3.8-flash-medium', label: 'Gemini 3.8 Flash (Medium)' },
+    { id: 'gemini-3.8-flash-low', label: 'Gemini 3.8 Flash (Low)' },
+    { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6 (Thinking)' },
+    { id: 'claude-opus-4-6-thinking', label: 'Claude Opus 4.6 (Thinking)' },
+    { id: 'gpt-oss-120b-medium', label: 'GPT-OSS 120B (Medium)' }
+  ],
+  claude: [
+    { id: 'claude-opus-5-5', label: 'claude-opus-5-5 (default)' },
+    { id: 'claude-sonnet-5-5', label: 'claude-sonnet-5-5' },
+    { id: 'claude-opus-4-7', label: 'claude-opus-4-7' },
+    { id: 'claude-sonnet-4-6', label: 'claude-sonnet-4-6' },
+    { id: 'claude-haiku-5-5', label: 'claude-haiku-5-5' },
+    { id: 'claude-fable-5-2', label: 'claude-fable-5-2' }
+  ],
+  codex: [
+    { id: 'gpt-6.1-terra', label: 'gpt-6.1-terra (default)' },
+    { id: 'gpt-6.2-astra', label: 'gpt-6.2-astra' },
+    { id: 'gpt-6.1-sol', label: 'gpt-6.1-sol' },
+    { id: 'gpt-5.5', label: 'gpt-5.5' }
+  ],
+  gemini: [
+    { id: 'gemini-3.5-pro', label: 'gemini-3.5-pro' },
+    { id: 'gemini-3.5-flash', label: 'gemini-3.5-flash' }
+  ],
+  copilot: [
+    { id: 'claude-sonnet-4.5', label: 'claude-sonnet-4.5' },
+    { id: 'gpt-5', label: 'gpt-5' },
+    { id: 'gemini-2.5-pro', label: 'gemini-2.5-pro' }
+  ],
+  opencode: [
+    { id: 'anthropic/claude-sonnet-4.5', label: 'anthropic/claude-sonnet-4.5' },
+    { id: 'openai/gpt-5', label: 'openai/gpt-5' }
+  ],
+  cursor: [
+    { id: 'claude-4-sonnet', label: 'claude-4-sonnet' },
+    { id: 'gpt-5', label: 'gpt-5' }
+  ]
+}
 
 async function findBinary(bin: string): Promise<string | null> {
   for (const dir of SEARCH_PATH.split(':')) {
@@ -36,9 +88,9 @@ async function findBinary(bin: string): Promise<string | null> {
   return null
 }
 
-function runPenCli(args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+function runCmd(bin: string, args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
-    const child = spawn('pen', args, { env: { ...process.env, PATH: SEARCH_PATH } })
+    const child = spawn(bin, args, { env: { ...process.env, PATH: SEARCH_PATH } })
     let stdout = ''
     let stderr = ''
     child.stdout.on('data', (d) => {
@@ -54,6 +106,10 @@ function runPenCli(args: string[]): Promise<{ code: number; stdout: string; stde
       resolve({ code: code ?? 1, stdout, stderr })
     })
   })
+}
+
+function stripAnsi(s: string): string {
+  return s.replace(/\x1B\[[0-9;]*[A-Za-z]/g, '').replace(/\r/g, '\n')
 }
 
 export default function activate(orca: OrcaWorkerApi) {
@@ -81,6 +137,42 @@ export default function activate(orca: OrcaWorkerApi) {
     return { ok: true, terminalId: res.terminalId }
   })
 
+  orca.panels.handle('pen.listModels', async (rawInput) => {
+    const input = rawInput as { agentId?: string; provider?: string }
+    const agentId = input?.agentId || input?.provider || 'claude'
+
+    if (agentId === 'agy') {
+      const res = await runCmd('agy', ['models'])
+      const clean = stripAnsi(res.stdout)
+      const models: ModelOption[] = []
+      for (const line of clean.split('\n')) {
+        const m = line.trim().match(/^([a-zA-Z0-9._-]+)\s{2,}(.+)$/)
+        if (m) {
+          models.push({ id: m[1], label: m[2].trim() })
+        }
+      }
+      return { models: models.length > 0 ? models : FALLBACK_MODELS.agy }
+    }
+
+    if (agentId === 'claude' || agentId === 'codex' || agentId === 'gemini' || agentId === 'opencode') {
+      const penAgent = agentId === 'gemini' ? 'google' : agentId === 'opencode' ? 'openrouter' : agentId
+      const res = await runCmd('pen', ['--list-models', '--agent', penAgent])
+      if (res.code === 0) {
+        const models: ModelOption[] = []
+        for (const line of res.stdout.split('\n')) {
+          const m = line.match(/^\s{2}([a-zA-Z0-9._-]+)(?:\s+(.*))?$/)
+          if (m) {
+            const desc = m[2]?.trim()
+            models.push({ id: m[1], label: desc && desc.includes('default') ? `${m[1]} (default)` : m[1] })
+          }
+        }
+        if (models.length > 0) return { models }
+      }
+    }
+
+    return { models: FALLBACK_MODELS[agentId] ?? FALLBACK_MODELS.claude }
+  })
+
   orca.panels.handle('pen.generate', async (rawInput) => {
     const input = rawInput as GenerateInput
     if (!input?.prompt?.trim()) {
@@ -91,37 +183,29 @@ export default function activate(orca: OrcaWorkerApi) {
     const filePath = join(dir, 'design.pen')
     try {
       await writeFile(filePath, input.documentJson || '{"version":"2.25","children":[]}', 'utf8')
-      const args = ['--in', filePath, '--out', filePath, '--prompt', input.prompt]
-      if (input.model) {
-        args.push('--model', input.model)
-      } else if (input.provider) {
-        args.push('--agent', input.provider)
-      }
-      const res = await runPenCli(args)
-      if (res.code !== 0) {
-        return {
-          ok: false,
-          error: (res.stderr || res.stdout || `pen exited with code ${res.code}`).trim().slice(0, 600)
+
+      if (input.agentId === 'agy') {
+        const agyPrompt =
+          `Edit the .pen v2.25 JSON design file at ${filePath} according to this request, and save valid JSON back to ${filePath}.\n\nRequest: ${input.prompt}`
+        const args = ['--print', '--dangerously-skip-permissions', '--model', input.model || 'gemini-4-hydrogen-medium', agyPrompt]
+        const res = await runCmd('agy', args)
+        if (res.code !== 0) {
+          return { ok: false, error: (res.stderr || res.stdout || `agy exited with code ${res.code}`).trim().slice(0, 600) }
+        }
+      } else {
+        const args = ['--in', filePath, '--out', filePath, '--prompt', input.prompt]
+        if (input.model) args.push('--model', input.model)
+        else if (input.provider) args.push('--agent', input.provider)
+        const res = await runCmd('pen', args)
+        if (res.code !== 0) {
+          return { ok: false, error: (res.stderr || res.stdout || `pen exited with code ${res.code}`).trim().slice(0, 600) }
         }
       }
+
       const updated = await readFile(filePath, 'utf8')
       return { ok: true, documentJson: updated }
     } finally {
       await rm(dir, { recursive: true, force: true }).catch(() => {})
     }
-  })
-
-  orca.panels.handle('pen.listModels', async (rawInput) => {
-    const provider = (rawInput as { provider?: string })?.provider || 'claude'
-    const res = await runPenCli(['--list-models', '--agent', provider])
-    if (res.code !== 0) {
-      return { models: [], error: (res.stderr || res.stdout).trim() }
-    }
-    const models: string[] = []
-    for (const line of res.stdout.split('\n')) {
-      const m = line.match(/^\s{2}([a-zA-Z0-9._-]+)\b/)
-      if (m) models.push(m[1])
-    }
-    return { models }
   })
 }

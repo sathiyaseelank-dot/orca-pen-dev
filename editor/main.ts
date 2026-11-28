@@ -1,3 +1,4 @@
+import { createChatBox, type ChatBoxHandle } from './chat-box'
 import {
   cloneNodeWithNewIds,
   countNodes,
@@ -528,41 +529,6 @@ app.innerHTML = `
     <button id="btn-zoom-reset" title="Reset 100%">100%</button>
     <button id="btn-zoom-in" title="Zoom In">+</button>
   </div>
-  <div class="chat-dock">
-    <div class="chat-status" id="chat-status">
-      <span id="chat-status-text"></span>
-      <button class="icon-btn-sm" id="chat-status-close" title="Dismiss" style="width:16px;height:16px;">×</button>
-    </div>
-    <div class="chat-box">
-      <textarea class="chat-input" id="chat-input" rows="1" placeholder="Ask anything, describe a design or edit (@selected supported)..."></textarea>
-      <div class="chat-bar">
-        <div class="chat-bar-left">
-          <button class="icon-btn-sm" id="chat-attach-btn" title="Mention selected node (@selected)">+</button>
-          <div class="chat-pill-wrap">
-            <button class="chat-pill-btn" id="chat-agent-btn" title="Select Terminal CLI Agent">
-              <span class="agent-dot" id="chat-agent-dot"></span>
-              <span id="chat-agent-label">Claude Code</span>
-              <span style="opacity:0.6;">⌄</span>
-            </button>
-            <div class="chat-popover" id="chat-agent-popover"></div>
-          </div>
-        </div>
-        <div class="chat-bar-right">
-          <div class="chat-pill-wrap">
-            <button class="chat-pill-btn" id="chat-model-btn" title="Select Model">
-              <span id="chat-model-label">claude-opus-5-5</span>
-              <span style="opacity:0.6;">⌄</span>
-            </button>
-            <div class="chat-popover right" id="chat-model-popover"></div>
-          </div>
-          <span class="chat-spinner" id="chat-spinner"></span>
-          <button class="chat-send-btn" id="chat-send" title="Send (Enter)">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
-          </button>
-        </div>
-      </div>
-    </div>
-  </div>
   <div class="status-toast" id="status-toast"></div>
 `
 document.body.appendChild(app)
@@ -602,149 +568,8 @@ let toastTimer: number | undefined
 let saveStateTimer: number | undefined
 
 const UI_STATE_KEY = 'orca-pen-dev:ui'
-interface CliAgentInfo {
-  id: string
-  label: string
-  bin: string
-  penAgent: string
-  installed: boolean
-  path?: string | null
-}
-
-let cliAgents: CliAgentInfo[] = [
-  { id: 'claude', label: 'Claude Code', bin: 'claude', penAgent: 'claude', installed: true },
-  { id: 'codex', label: 'OpenAI Codex', bin: 'codex', penAgent: 'codex', installed: true },
-  { id: 'agy', label: 'Antigravity (agy)', bin: 'agy', penAgent: 'claude', installed: true },
-  { id: 'copilot', label: 'GitHub Copilot', bin: 'copilot', penAgent: 'codex', installed: true },
-  { id: 'gemini', label: 'Gemini CLI', bin: 'gemini', penAgent: 'google', installed: false },
-  { id: 'opencode', label: 'OpenCode', bin: 'opencode', penAgent: 'openrouter', installed: false }
-]
-
-const PROVIDER_MODELS: Record<string, string[]> = {
-  claude: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-opus-4-7', 'claude-sonnet-4-6', 'claude-haiku-5-5', 'claude-fable-5-2'],
-  codex: ['gpt-6.1-terra', 'gpt-6.2-astra', 'gpt-6.1-sol', 'gpt-5.5'],
-  google: ['gemini-3.5-pro', 'gemini-3.5-flash'],
-  xai: ['grok-4', 'grok-3'],
-  openrouter: ['anthropic/claude-sonnet-4.5', 'openai/gpt-5']
-}
-
-const chatInput = document.getElementById('chat-input') as HTMLTextAreaElement
-const chatAgentBtn = document.getElementById('chat-agent-btn')!
-const chatAgentDot = document.getElementById('chat-agent-dot')!
-const chatAgentLabel = document.getElementById('chat-agent-label')!
-const chatAgentPopover = document.getElementById('chat-agent-popover')!
-const chatModelBtn = document.getElementById('chat-model-btn')!
-const chatModelLabel = document.getElementById('chat-model-label')!
-const chatModelPopover = document.getElementById('chat-model-popover')!
-const chatSend = document.getElementById('chat-send') as HTMLButtonElement
-const chatSpinner = document.getElementById('chat-spinner')!
-const chatStatus = document.getElementById('chat-status')!
-const chatStatusText = document.getElementById('chat-status-text')!
-
-let selectedAgentId = 'claude'
-let selectedModel = 'claude-opus-5-5'
-let executionMode: 'canvas' | 'terminal' = 'canvas'
-let chatBusy = false
-
-function getActiveAgent(): CliAgentInfo {
-  return cliAgents.find((a) => a.id === selectedAgentId) ?? cliAgents[0]
-}
-
-function renderAgentButton() {
-  const agent = getActiveAgent()
-  chatAgentLabel.textContent = executionMode === 'terminal' ? `${agent.label} (Term)` : agent.label
-  chatAgentDot.classList.toggle('offline', !agent.installed)
-}
-
-function renderAgentPopover() {
-  chatAgentPopover.innerHTML = ''
-  const modeHead = document.createElement('div')
-  modeHead.className = 'popover-head'
-  modeHead.textContent = 'Run Mode'
-  chatAgentPopover.appendChild(modeHead)
-
-  for (const [mode, label] of [['canvas', 'Canvas (pen CLI)'], ['terminal', 'Orca Terminal CLI']] as const) {
-    const item = document.createElement('button')
-    item.className = 'popover-item' + (executionMode === mode ? ' active' : '')
-    item.innerHTML = `<span>${label}</span><span>${executionMode === mode ? '✓' : ''}</span>`
-    item.onclick = (e) => {
-      e.stopPropagation()
-      executionMode = mode
-      renderAgentButton()
-      renderAgentPopover()
-      saveUiState()
-    }
-    chatAgentPopover.appendChild(item)
-  }
-
-  const head = document.createElement('div')
-  head.className = 'popover-head'
-  head.style.marginTop = '4px'
-  head.textContent = 'Terminal CLI Agents'
-  chatAgentPopover.appendChild(head)
-
-  for (const agent of cliAgents) {
-    const item = document.createElement('button')
-    item.className = 'popover-item' + (agent.id === selectedAgentId ? ' active' : '') + (!agent.installed ? ' disabled' : '')
-    item.innerHTML = `
-      <span style="display:inline-flex;align-items:center;gap:7px;">
-        <span class="agent-dot ${agent.installed ? '' : 'offline'}"></span>
-        <span>${agent.label}</span>
-      </span>
-      <span style="font-size:10.5px;opacity:0.6;">${agent.installed ? agent.bin : 'missing'}</span>
-    `
-    item.onclick = async (e) => {
-      e.stopPropagation()
-      selectedAgentId = agent.id
-      const models = PROVIDER_MODELS[agent.penAgent] ?? []
-      if (models.length && !models.includes(selectedModel)) {
-        selectedModel = models[0]
-      }
-      renderAgentButton()
-      renderModelButton()
-      chatAgentPopover.classList.remove('open')
-      saveUiState()
-      try {
-        const res = (await orca.plugin.request('pen.listModels', { provider: agent.penAgent })) as { models?: string[] }
-        if (res?.models?.length) {
-          PROVIDER_MODELS[agent.penAgent] = res.models
-          if (!res.models.includes(selectedModel)) selectedModel = res.models[0]
-          renderModelButton()
-          saveUiState()
-        }
-      } catch {}
-    }
-    chatAgentPopover.appendChild(item)
-  }
-}
-
-function renderModelButton() {
-  chatModelLabel.textContent = selectedModel || 'default'
-}
-
-function renderModelPopover() {
-  chatModelPopover.innerHTML = ''
-  const agent = getActiveAgent()
-  const models = PROVIDER_MODELS[agent.penAgent] ?? []
-  const head = document.createElement('div')
-  head.className = 'popover-head'
-  head.textContent = `Models (${agent.penAgent})`
-  chatModelPopover.appendChild(head)
-
-  for (const m of models) {
-    const item = document.createElement('button')
-    item.className = 'popover-item' + (m === selectedModel ? ' active' : '')
-    item.innerHTML = `<span>${m}</span><span>${m === selectedModel ? '✓' : ''}</span>`
-    item.onclick = (e) => {
-      e.stopPropagation()
-      selectedModel = m
-      renderModelButton()
-      chatModelPopover.classList.remove('open')
-      saveUiState()
-    }
-    chatModelPopover.appendChild(item)
-  }
-}
+let chatBox: ChatBoxHandle | null = null
+let savedChatState: { agentId?: string; model?: string; executionMode?: 'canvas' | 'terminal' } = {}
 
 function getDocStateKey(doc: PenDocument): string {
   if (doc.fileToken) return `orca-pen-dev:doc:${doc.fileToken}`
@@ -755,15 +580,14 @@ function getDocStateKey(doc: PenDocument): string {
 
 function saveUiState() {
   try {
+    const chatState = chatBox ? chatBox.getState() : savedChatState
     localStorage.setItem(
       UI_STATE_KEY,
       JSON.stringify({
         leftCollapsed: panelLeft.classList.contains('collapsed'),
         rightCollapsed: panelRight.classList.contains('collapsed'),
         activeLeftTab,
-        agentId: selectedAgentId,
-        model: selectedModel,
-        executionMode
+        ...chatState
       })
     )
   } catch {}
@@ -793,13 +617,9 @@ function restoreUiState() {
           b.classList.toggle('active', (b as HTMLElement).dataset.tab === activeLeftTab)
         })
       }
-      if (st.agentId) selectedAgentId = st.agentId
-      if (st.model) selectedModel = st.model
-      if (st.executionMode) executionMode = st.executionMode
+      savedChatState = { agentId: st.agentId, model: st.model, executionMode: st.executionMode }
     }
   } catch {}
-  renderAgentButton()
-  renderModelButton()
 }
 
 function saveDocState() {
@@ -2191,137 +2011,16 @@ function loadFromText(text: string, isInitialLoad = false) {
   }
 }
 
-// Chat box interactions
-function updateChatSendState() {
-  chatSend.classList.toggle('ready', !chatBusy && chatInput.value.trim().length > 0)
-  chatSend.disabled = chatBusy
-}
-
-chatInput.addEventListener('input', () => {
-  chatInput.style.height = 'auto'
-  chatInput.style.height = `${Math.min(110, chatInput.scrollHeight)}px`
-  updateChatSendState()
-})
-
-chatAgentBtn.addEventListener('click', (e) => {
-  e.stopPropagation()
-  chatModelPopover.classList.remove('open')
-  renderAgentPopover()
-  chatAgentPopover.classList.toggle('open')
-})
-
-chatModelBtn.addEventListener('click', (e) => {
-  e.stopPropagation()
-  chatAgentPopover.classList.remove('open')
-  renderModelPopover()
-  chatModelPopover.classList.toggle('open')
-})
-
-window.addEventListener('click', () => {
-  chatAgentPopover.classList.remove('open')
-  chatModelPopover.classList.remove('open')
-})
-
-document.getElementById('chat-attach-btn')!.addEventListener('click', () => {
-  const node = selectedId ? findNodeById(currentDoc.children, selectedId) : null
-  const mention = node ? `@${node.name || node.id} ` : '@selected '
-  chatInput.value = `${chatInput.value}${mention}`
-  chatInput.focus()
-  updateChatSendState()
-})
-
-document.getElementById('chat-status-close')!.addEventListener('click', () => {
-  chatStatus.classList.remove('visible')
-})
-
-async function sendChatPrompt() {
-  const rawPrompt = chatInput.value.trim()
-  if (!rawPrompt || chatBusy || session?.readOnly) return
-
-  const agent = getActiveAgent()
-  const selNode = selectedId ? findNodeById(currentDoc.children, selectedId) : null
-  const prompt = selNode
-    ? `${rawPrompt}\n\n(Selected node: id="${selNode.id}", name="${selNode.name ?? ''}", type="${selNode.type}")`
-    : rawPrompt
-
-  chatBusy = true
-  chatSpinner.classList.add('visible')
-  chatStatusText.textContent =
-    executionMode === 'terminal'
-      ? `Launching ${agent.label} in Orca terminal…`
-      : `Generating with ${agent.label} (${selectedModel})…`
-  chatStatus.classList.add('visible')
-  updateChatSendState()
-
-  try {
-    if (executionMode === 'terminal') {
-      const res = (await orca.plugin.request('pen.launchTerminalAgent', {
-        agent: agent.bin,
-        prompt
-      })) as { ok: boolean; error?: string }
-      if (!res?.ok) {
-        chatStatusText.textContent = `Error: ${res?.error ?? 'Failed to launch terminal agent'}`
-        return
-      }
-      chatInput.value = ''
-      chatInput.style.height = 'auto'
-      chatStatusText.textContent = `✓ Sent to ${agent.label} terminal`
-      return
-    }
-
-    const res = (await orca.plugin.request(
-      'pen.generate',
-      {
-        prompt,
-        provider: agent.penAgent,
-        model: selectedModel,
-        documentJson: serializePenDocument(currentDoc)
-      },
-      { timeoutMs: 120_000 }
-    )) as { ok: boolean; documentJson?: string; error?: string }
-
-    if (!res?.ok || !res.documentJson) {
-      chatStatusText.textContent = `Error: ${res?.error ?? 'Generation failed'}`
-      return
-    }
-    const parsed = parsePenDocument(res.documentJson)
-    if (!parsed.ok) {
-      chatStatusText.textContent = `Invalid .pen output: ${parsed.error}`
-      return
-    }
-    chatInput.value = ''
-    chatInput.style.height = 'auto'
-    commitDoc(parsed.doc)
-    chatStatusText.textContent = `✓ Updated canvas (${selectedModel})`
-  } catch (err) {
-    chatStatusText.textContent = `Error: ${err instanceof Error ? err.message : String(err)}`
-  } finally {
-    chatBusy = false
-    chatSpinner.classList.remove('visible')
-    updateChatSendState()
-  }
-}
-
-chatSend.addEventListener('click', sendChatPrompt)
-chatInput.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && !e.shiftKey) {
-    e.preventDefault()
-    void sendChatPrompt()
-  }
-})
-
-// Discover installed terminal CLI agents in the background
-void (async () => {
-  try {
-    const res = (await orca.plugin.request('pen.listAgents')) as { agents?: CliAgentInfo[] }
-    if (res?.agents?.length) {
-      cliAgents = res.agents
-      renderAgentButton()
-    }
-  } catch {}
-})()
-
 restoreUiState()
+chatBox = createChatBox({
+  mount: app,
+  getDocument: () => currentDoc,
+  getSelectedNode: () => (selectedId ? findNodeById(currentDoc.children, selectedId) : null),
+  isReadOnly: () => Boolean(session?.readOnly),
+  onApplyDocument: (doc) => commitDoc(doc),
+  onStateChange: () => saveUiState(),
+  initialState: savedChatState
+})
 applyTransform()
 session = await start()
 loadFromText(session.value, true)
