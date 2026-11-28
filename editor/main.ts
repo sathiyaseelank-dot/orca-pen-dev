@@ -391,19 +391,44 @@ style.textContent = `
   .chat-bar-left, .chat-bar-right {
     display: flex; align-items: center; gap: 6px;
   }
-  .chat-select {
+  .chat-pill-wrap { position: relative; }
+  .chat-pill-btn {
+    display: inline-flex; align-items: center; gap: 5px;
     border: 1px solid transparent; border-radius: 8px;
     background: transparent; color: var(--orca-muted-foreground, #52525b);
-    font-size: 11.5px; font-weight: 500; padding: 4px 6px; cursor: pointer; outline: none;
+    font-size: 12px; font-weight: 500; padding: 4px 8px; cursor: pointer;
+    transition: background 0.12s, color 0.12s;
   }
-  .chat-select:hover {
+  .chat-pill-btn:hover {
     background: var(--orca-muted, rgba(128,128,128,0.1));
     color: var(--orca-foreground, #18181b);
   }
-  .chat-select option {
-    background: var(--orca-card, #ffffff);
-    color: var(--orca-card-foreground, #18181b);
+  .agent-dot {
+    width: 7px; height: 7px; border-radius: 999px; background: #22c55e; flex-shrink: 0;
   }
+  .agent-dot.offline { background: #a1a1aa; opacity: 0.45; }
+  .chat-popover {
+    position: absolute; bottom: calc(100% + 8px); left: 0; min-width: 220px; max-height: 280px;
+    overflow-y: auto; background: var(--orca-card, #ffffff); color: var(--orca-card-foreground, #18181b);
+    border: 1px solid var(--orca-border, rgba(0,0,0,0.1));
+    border-radius: 12px; padding: 5px;
+    box-shadow: 0 10px 28px rgba(0,0,0,0.16);
+    display: none; flex-direction: column; gap: 2px; z-index: 50;
+  }
+  .chat-popover.right { left: auto; right: 0; min-width: 210px; }
+  .chat-popover.open { display: flex; }
+  .popover-head {
+    padding: 5px 8px 3px; font-size: 10px; font-weight: 600; text-transform: uppercase;
+    letter-spacing: 0.05em; color: var(--orca-muted-foreground, #71717a);
+  }
+  .popover-item {
+    border: none; background: transparent; color: inherit;
+    text-align: left; padding: 6px 8px; font-size: 12px; border-radius: 7px;
+    cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .popover-item:hover { background: var(--orca-muted, rgba(128,128,128,0.12)); }
+  .popover-item.active { background: rgba(59,130,246,0.12); color: #2563eb; font-weight: 500; }
+  .popover-item.disabled { opacity: 0.45; }
   .chat-send-btn {
     width: 28px; height: 28px; border-radius: 999px; border: none;
     background: var(--orca-muted, #e4e4e7);
@@ -513,16 +538,23 @@ app.innerHTML = `
       <div class="chat-bar">
         <div class="chat-bar-left">
           <button class="icon-btn-sm" id="chat-attach-btn" title="Mention selected node (@selected)">+</button>
-          <select class="chat-select" id="chat-provider" title="Provider">
-            <option value="claude">Claude</option>
-            <option value="codex">Codex</option>
-            <option value="google">Google</option>
-            <option value="xai">xAI</option>
-            <option value="openrouter">OpenRouter</option>
-          </select>
+          <div class="chat-pill-wrap">
+            <button class="chat-pill-btn" id="chat-agent-btn" title="Select Terminal CLI Agent">
+              <span class="agent-dot" id="chat-agent-dot"></span>
+              <span id="chat-agent-label">Claude Code</span>
+              <span style="opacity:0.6;">⌄</span>
+            </button>
+            <div class="chat-popover" id="chat-agent-popover"></div>
+          </div>
         </div>
         <div class="chat-bar-right">
-          <select class="chat-select" id="chat-model" title="Model"></select>
+          <div class="chat-pill-wrap">
+            <button class="chat-pill-btn" id="chat-model-btn" title="Select Model">
+              <span id="chat-model-label">claude-opus-5-5</span>
+              <span style="opacity:0.6;">⌄</span>
+            </button>
+            <div class="chat-popover right" id="chat-model-popover"></div>
+          </div>
           <span class="chat-spinner" id="chat-spinner"></span>
           <button class="chat-send-btn" id="chat-send" title="Send (Enter)">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
@@ -570,6 +602,24 @@ let toastTimer: number | undefined
 let saveStateTimer: number | undefined
 
 const UI_STATE_KEY = 'orca-pen-dev:ui'
+interface CliAgentInfo {
+  id: string
+  label: string
+  bin: string
+  penAgent: string
+  installed: boolean
+  path?: string | null
+}
+
+let cliAgents: CliAgentInfo[] = [
+  { id: 'claude', label: 'Claude Code', bin: 'claude', penAgent: 'claude', installed: true },
+  { id: 'codex', label: 'OpenAI Codex', bin: 'codex', penAgent: 'codex', installed: true },
+  { id: 'agy', label: 'Antigravity (agy)', bin: 'agy', penAgent: 'claude', installed: true },
+  { id: 'copilot', label: 'GitHub Copilot', bin: 'copilot', penAgent: 'codex', installed: true },
+  { id: 'gemini', label: 'Gemini CLI', bin: 'gemini', penAgent: 'google', installed: false },
+  { id: 'opencode', label: 'OpenCode', bin: 'opencode', penAgent: 'openrouter', installed: false }
+]
+
 const PROVIDER_MODELS: Record<string, string[]> = {
   claude: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-opus-4-7', 'claude-sonnet-4-6', 'claude-haiku-5-5', 'claude-fable-5-2'],
   codex: ['gpt-6.1-terra', 'gpt-6.2-astra', 'gpt-6.1-sol', 'gpt-5.5'],
@@ -579,25 +629,120 @@ const PROVIDER_MODELS: Record<string, string[]> = {
 }
 
 const chatInput = document.getElementById('chat-input') as HTMLTextAreaElement
-const chatProvider = document.getElementById('chat-provider') as HTMLSelectElement
-const chatModel = document.getElementById('chat-model') as HTMLSelectElement
+const chatAgentBtn = document.getElementById('chat-agent-btn')!
+const chatAgentDot = document.getElementById('chat-agent-dot')!
+const chatAgentLabel = document.getElementById('chat-agent-label')!
+const chatAgentPopover = document.getElementById('chat-agent-popover')!
+const chatModelBtn = document.getElementById('chat-model-btn')!
+const chatModelLabel = document.getElementById('chat-model-label')!
+const chatModelPopover = document.getElementById('chat-model-popover')!
 const chatSend = document.getElementById('chat-send') as HTMLButtonElement
 const chatSpinner = document.getElementById('chat-spinner')!
 const chatStatus = document.getElementById('chat-status')!
 const chatStatusText = document.getElementById('chat-status-text')!
+
+let selectedAgentId = 'claude'
+let selectedModel = 'claude-opus-5-5'
+let executionMode: 'canvas' | 'terminal' = 'canvas'
 let chatBusy = false
 
-function populateModels(provider: string, preferredModel?: string) {
-  const list = PROVIDER_MODELS[provider] ?? []
-  chatModel.innerHTML = ''
-  for (const m of list) {
-    const opt = document.createElement('option')
-    opt.value = m
-    opt.textContent = m
-    chatModel.appendChild(opt)
+function getActiveAgent(): CliAgentInfo {
+  return cliAgents.find((a) => a.id === selectedAgentId) ?? cliAgents[0]
+}
+
+function renderAgentButton() {
+  const agent = getActiveAgent()
+  chatAgentLabel.textContent = executionMode === 'terminal' ? `${agent.label} (Term)` : agent.label
+  chatAgentDot.classList.toggle('offline', !agent.installed)
+}
+
+function renderAgentPopover() {
+  chatAgentPopover.innerHTML = ''
+  const modeHead = document.createElement('div')
+  modeHead.className = 'popover-head'
+  modeHead.textContent = 'Run Mode'
+  chatAgentPopover.appendChild(modeHead)
+
+  for (const [mode, label] of [['canvas', 'Canvas (pen CLI)'], ['terminal', 'Orca Terminal CLI']] as const) {
+    const item = document.createElement('button')
+    item.className = 'popover-item' + (executionMode === mode ? ' active' : '')
+    item.innerHTML = `<span>${label}</span><span>${executionMode === mode ? '✓' : ''}</span>`
+    item.onclick = (e) => {
+      e.stopPropagation()
+      executionMode = mode
+      renderAgentButton()
+      renderAgentPopover()
+      saveUiState()
+    }
+    chatAgentPopover.appendChild(item)
   }
-  if (preferredModel && list.includes(preferredModel)) {
-    chatModel.value = preferredModel
+
+  const head = document.createElement('div')
+  head.className = 'popover-head'
+  head.style.marginTop = '4px'
+  head.textContent = 'Terminal CLI Agents'
+  chatAgentPopover.appendChild(head)
+
+  for (const agent of cliAgents) {
+    const item = document.createElement('button')
+    item.className = 'popover-item' + (agent.id === selectedAgentId ? ' active' : '') + (!agent.installed ? ' disabled' : '')
+    item.innerHTML = `
+      <span style="display:inline-flex;align-items:center;gap:7px;">
+        <span class="agent-dot ${agent.installed ? '' : 'offline'}"></span>
+        <span>${agent.label}</span>
+      </span>
+      <span style="font-size:10.5px;opacity:0.6;">${agent.installed ? agent.bin : 'missing'}</span>
+    `
+    item.onclick = async (e) => {
+      e.stopPropagation()
+      selectedAgentId = agent.id
+      const models = PROVIDER_MODELS[agent.penAgent] ?? []
+      if (models.length && !models.includes(selectedModel)) {
+        selectedModel = models[0]
+      }
+      renderAgentButton()
+      renderModelButton()
+      chatAgentPopover.classList.remove('open')
+      saveUiState()
+      try {
+        const res = (await orca.plugin.request('pen.listModels', { provider: agent.penAgent })) as { models?: string[] }
+        if (res?.models?.length) {
+          PROVIDER_MODELS[agent.penAgent] = res.models
+          if (!res.models.includes(selectedModel)) selectedModel = res.models[0]
+          renderModelButton()
+          saveUiState()
+        }
+      } catch {}
+    }
+    chatAgentPopover.appendChild(item)
+  }
+}
+
+function renderModelButton() {
+  chatModelLabel.textContent = selectedModel || 'default'
+}
+
+function renderModelPopover() {
+  chatModelPopover.innerHTML = ''
+  const agent = getActiveAgent()
+  const models = PROVIDER_MODELS[agent.penAgent] ?? []
+  const head = document.createElement('div')
+  head.className = 'popover-head'
+  head.textContent = `Models (${agent.penAgent})`
+  chatModelPopover.appendChild(head)
+
+  for (const m of models) {
+    const item = document.createElement('button')
+    item.className = 'popover-item' + (m === selectedModel ? ' active' : '')
+    item.innerHTML = `<span>${m}</span><span>${m === selectedModel ? '✓' : ''}</span>`
+    item.onclick = (e) => {
+      e.stopPropagation()
+      selectedModel = m
+      renderModelButton()
+      chatModelPopover.classList.remove('open')
+      saveUiState()
+    }
+    chatModelPopover.appendChild(item)
   }
 }
 
@@ -616,8 +761,9 @@ function saveUiState() {
         leftCollapsed: panelLeft.classList.contains('collapsed'),
         rightCollapsed: panelRight.classList.contains('collapsed'),
         activeLeftTab,
-        provider: chatProvider.value,
-        model: chatModel.value
+        agentId: selectedAgentId,
+        model: selectedModel,
+        executionMode
       })
     )
   } catch {}
@@ -626,36 +772,34 @@ function saveUiState() {
 function restoreUiState() {
   try {
     const raw = localStorage.getItem(UI_STATE_KEY)
-    if (!raw) {
-      populateModels(chatProvider.value)
-      return
+    if (raw) {
+      const st = JSON.parse(raw) as {
+        leftCollapsed?: boolean
+        rightCollapsed?: boolean
+        activeLeftTab?: LeftTab
+        agentId?: string
+        model?: string
+        executionMode?: 'canvas' | 'terminal'
+      }
+      if (st.leftCollapsed) panelLeft.classList.add('collapsed')
+      if (st.rightCollapsed) {
+        panelRight.classList.add('collapsed')
+        btnExpandRight.classList.add('visible')
+        zoomPill.classList.add('right-collapsed')
+      }
+      if (st.activeLeftTab) {
+        activeLeftTab = st.activeLeftTab
+        document.querySelectorAll('.left-tabs .tab-icon-btn').forEach((b) => {
+          b.classList.toggle('active', (b as HTMLElement).dataset.tab === activeLeftTab)
+        })
+      }
+      if (st.agentId) selectedAgentId = st.agentId
+      if (st.model) selectedModel = st.model
+      if (st.executionMode) executionMode = st.executionMode
     }
-    const st = JSON.parse(raw) as {
-      leftCollapsed?: boolean
-      rightCollapsed?: boolean
-      activeLeftTab?: LeftTab
-      provider?: string
-      model?: string
-    }
-    if (st.leftCollapsed) panelLeft.classList.add('collapsed')
-    if (st.rightCollapsed) {
-      panelRight.classList.add('collapsed')
-      btnExpandRight.classList.add('visible')
-      zoomPill.classList.add('right-collapsed')
-    }
-    if (st.activeLeftTab) {
-      activeLeftTab = st.activeLeftTab
-      document.querySelectorAll('.left-tabs .tab-icon-btn').forEach((b) => {
-        b.classList.toggle('active', (b as HTMLElement).dataset.tab === activeLeftTab)
-      })
-    }
-    if (st.provider && PROVIDER_MODELS[st.provider]) {
-      chatProvider.value = st.provider
-    }
-    populateModels(chatProvider.value, st.model)
-  } catch {
-    populateModels(chatProvider.value)
-  }
+  } catch {}
+  renderAgentButton()
+  renderModelButton()
 }
 
 function saveDocState() {
@@ -2059,20 +2203,24 @@ chatInput.addEventListener('input', () => {
   updateChatSendState()
 })
 
-chatProvider.addEventListener('change', async () => {
-  populateModels(chatProvider.value)
-  saveUiState()
-  try {
-    const res = (await orca.plugin.request('pen.listModels', { provider: chatProvider.value })) as { models?: string[] }
-    if (res?.models?.length) {
-      PROVIDER_MODELS[chatProvider.value] = res.models
-      populateModels(chatProvider.value)
-      saveUiState()
-    }
-  } catch {}
+chatAgentBtn.addEventListener('click', (e) => {
+  e.stopPropagation()
+  chatModelPopover.classList.remove('open')
+  renderAgentPopover()
+  chatAgentPopover.classList.toggle('open')
 })
 
-chatModel.addEventListener('change', () => saveUiState())
+chatModelBtn.addEventListener('click', (e) => {
+  e.stopPropagation()
+  chatAgentPopover.classList.remove('open')
+  renderModelPopover()
+  chatModelPopover.classList.toggle('open')
+})
+
+window.addEventListener('click', () => {
+  chatAgentPopover.classList.remove('open')
+  chatModelPopover.classList.remove('open')
+})
 
 document.getElementById('chat-attach-btn')!.addEventListener('click', () => {
   const node = selectedId ? findNodeById(currentDoc.children, selectedId) : null
@@ -2090,6 +2238,7 @@ async function sendChatPrompt() {
   const rawPrompt = chatInput.value.trim()
   if (!rawPrompt || chatBusy || session?.readOnly) return
 
+  const agent = getActiveAgent()
   const selNode = selectedId ? findNodeById(currentDoc.children, selectedId) : null
   const prompt = selNode
     ? `${rawPrompt}\n\n(Selected node: id="${selNode.id}", name="${selNode.name ?? ''}", type="${selNode.type}")`
@@ -2097,17 +2246,35 @@ async function sendChatPrompt() {
 
   chatBusy = true
   chatSpinner.classList.add('visible')
-  chatStatusText.textContent = `Generating with ${chatProvider.value} / ${chatModel.value}…`
+  chatStatusText.textContent =
+    executionMode === 'terminal'
+      ? `Launching ${agent.label} in Orca terminal…`
+      : `Generating with ${agent.label} (${selectedModel})…`
   chatStatus.classList.add('visible')
   updateChatSendState()
 
   try {
+    if (executionMode === 'terminal') {
+      const res = (await orca.plugin.request('pen.launchTerminalAgent', {
+        agent: agent.bin,
+        prompt
+      })) as { ok: boolean; error?: string }
+      if (!res?.ok) {
+        chatStatusText.textContent = `Error: ${res?.error ?? 'Failed to launch terminal agent'}`
+        return
+      }
+      chatInput.value = ''
+      chatInput.style.height = 'auto'
+      chatStatusText.textContent = `✓ Sent to ${agent.label} terminal`
+      return
+    }
+
     const res = (await orca.plugin.request(
       'pen.generate',
       {
         prompt,
-        provider: chatProvider.value,
-        model: chatModel.value,
+        provider: agent.penAgent,
+        model: selectedModel,
         documentJson: serializePenDocument(currentDoc)
       },
       { timeoutMs: 120_000 }
@@ -2125,7 +2292,7 @@ async function sendChatPrompt() {
     chatInput.value = ''
     chatInput.style.height = 'auto'
     commitDoc(parsed.doc)
-    chatStatusText.textContent = `✓ Updated canvas (${chatModel.value})`
+    chatStatusText.textContent = `✓ Updated canvas (${selectedModel})`
   } catch (err) {
     chatStatusText.textContent = `Error: ${err instanceof Error ? err.message : String(err)}`
   } finally {
@@ -2142,6 +2309,17 @@ chatInput.addEventListener('keydown', (e) => {
     void sendChatPrompt()
   }
 })
+
+// Discover installed terminal CLI agents in the background
+void (async () => {
+  try {
+    const res = (await orca.plugin.request('pen.listAgents')) as { agents?: CliAgentInfo[] }
+    if (res?.agents?.length) {
+      cliAgents = res.agents
+      renderAgentButton()
+    }
+  } catch {}
+})()
 
 restoreUiState()
 applyTransform()

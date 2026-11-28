@@ -11,6 +11,10 @@
   "execution": "trusted-worker",
   "main": "worker/main.ts",
   "pluginApi": 1,
+  "capabilities": [
+    { "kind": "workspace:read" },
+    { "kind": "agent:launch" }
+  ],
   "contributes": {
     "customEditors": [
       {

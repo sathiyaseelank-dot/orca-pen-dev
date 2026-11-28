@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { constants } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
@@ -11,13 +12,33 @@ interface GenerateInput {
   documentJson: string
 }
 
+const SEARCH_PATH = `/home/inkyank-01/.local/bin:/home/inkyank-01/.npm-global/bin:/usr/local/bin:/usr/bin:/bin:${process.env.PATH ?? ''}`
+
+const CLI_AGENTS = [
+  { id: 'claude', label: 'Claude Code', bin: 'claude', penAgent: 'claude' },
+  { id: 'codex', label: 'OpenAI Codex', bin: 'codex', penAgent: 'codex' },
+  { id: 'agy', label: 'Antigravity (agy)', bin: 'agy', penAgent: 'claude' },
+  { id: 'copilot', label: 'GitHub Copilot', bin: 'copilot', penAgent: 'codex' },
+  { id: 'gemini', label: 'Gemini CLI', bin: 'gemini', penAgent: 'google' },
+  { id: 'opencode', label: 'OpenCode', bin: 'opencode', penAgent: 'openrouter' },
+  { id: 'cursor', label: 'Cursor Agent', bin: 'cursor', penAgent: 'claude' }
+]
+
+async function findBinary(bin: string): Promise<string | null> {
+  for (const dir of SEARCH_PATH.split(':')) {
+    if (!dir) continue
+    const full = join(dir, bin)
+    try {
+      await access(full, constants.X_OK)
+      return full
+    } catch {}
+  }
+  return null
+}
+
 function runPenCli(args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
-    const env = {
-      ...process.env,
-      PATH: `/home/inkyank-01/.npm-global/bin:/usr/local/bin:/usr/bin:/bin:${process.env.PATH ?? ''}`
-    }
-    const child = spawn('pen', args, { env })
+    const child = spawn('pen', args, { env: { ...process.env, PATH: SEARCH_PATH } })
     let stdout = ''
     let stderr = ''
     child.stdout.on('data', (d) => {
@@ -36,6 +57,30 @@ function runPenCli(args: string[]): Promise<{ code: number; stdout: string; stde
 }
 
 export default function activate(orca: OrcaWorkerApi) {
+  orca.panels.handle('pen.listAgents', async () => {
+    const agents = await Promise.all(
+      CLI_AGENTS.map(async (a) => {
+        const path = await findBinary(a.bin)
+        return { ...a, installed: Boolean(path), path }
+      })
+    )
+    return { agents }
+  })
+
+  orca.panels.handle('pen.launchTerminalAgent', async (rawInput) => {
+    const input = rawInput as { agent: string; prompt: string }
+    const ctx = await orca.host.call('workspace.readContext')
+    if (!ctx?.workspaceId) {
+      return { ok: false, error: 'No active Orca workspace found' }
+    }
+    const res = await orca.host.call('agent.launch', {
+      workspaceId: ctx.workspaceId,
+      agent: input.agent,
+      prompt: input.prompt
+    })
+    return { ok: true, terminalId: res.terminalId }
+  })
+
   orca.panels.handle('pen.generate', async (rawInput) => {
     const input = rawInput as GenerateInput
     if (!input?.prompt?.trim()) {
