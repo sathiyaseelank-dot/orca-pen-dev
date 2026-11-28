@@ -147,6 +147,11 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
   let activeJobId: string | null = null
   let messages: ChatMessage[] = []
   let expanded = false
+  let liveStartedAt = 0
+  let liveLatestLine = ''
+  let liveActivities: ChatActivityItem[] = []
+  let liveExpanded = false
+  let liveTimer: number | null = null
 
   const dock = document.createElement('div')
   dock.className = 'chat-dock'
@@ -157,11 +162,15 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
       </div>
       <div class="chat-history" id="chat-history"></div>
       <div class="chat-live-bar" id="chat-live-bar">
-        <span style="display:inline-flex;align-items:center;gap:7px;min-width:0;">
-          <span class="chat-spinner visible"></span>
-          <span id="chat-live-text" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
-        </span>
-        <button class="icon-btn-sm" id="chat-stop-btn" title="Stop" style="color:#ef4444;font-size:11px;width:auto;padding:0 6px;">Stop</button>
+        <div class="chat-live-head">
+          <button class="chat-live-toggle" id="chat-live-toggle" title="Show/hide live steps">
+            <span class="chat-spinner visible"></span>
+            <span id="chat-live-text" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
+            <span id="chat-live-arrow" style="opacity:0.65;flex-shrink:0;">›</span>
+          </button>
+          <button class="icon-btn-sm" id="chat-stop-btn" title="Stop" style="color:#ef4444;font-size:11px;width:auto;padding:0 6px;">Stop</button>
+        </div>
+        <div class="chat-live-drawer" id="chat-live-drawer"></div>
       </div>
       <div class="chat-input-shell">
         <textarea class="chat-input" id="chat-input" rows="1" placeholder="Ask anything, describe a design or edit (@selected supported)..."></textarea>
@@ -192,7 +201,10 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
   const chatHandleRow = dock.querySelector('#chat-handle-row') as HTMLElement
   const chatHistoryEl = dock.querySelector('#chat-history') as HTMLElement
   const chatLiveBar = dock.querySelector('#chat-live-bar') as HTMLElement
+  const chatLiveToggle = dock.querySelector('#chat-live-toggle') as HTMLButtonElement
   const chatLiveText = dock.querySelector('#chat-live-text') as HTMLElement
+  const chatLiveArrow = dock.querySelector('#chat-live-arrow') as HTMLElement
+  const chatLiveDrawer = dock.querySelector('#chat-live-drawer') as HTMLElement
   const chatStopBtn = dock.querySelector('#chat-stop-btn') as HTMLButtonElement
   const chatInput = dock.querySelector('#chat-input') as HTMLTextAreaElement
   const chatPickerBtn = dock.querySelector('#chat-picker-btn') as HTMLButtonElement
@@ -555,10 +567,71 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
     chatSend.disabled = chatBusy
   }
 
-  const setRunningUi = (running: boolean, text = '') => {
+  const renderLiveDrawer = () => {
+    chatLiveBar.classList.toggle('live-open', liveExpanded)
+    chatLiveArrow.textContent = liveExpanded ? '⌄' : '›'
+    const elapsed = liveStartedAt ? formatDuration(Date.now() - liveStartedAt) : '0s'
+    chatLiveText.textContent = liveLatestLine ? `Working for ${elapsed} · ${liveLatestLine}` : `Working for ${elapsed}…`
+
+    chatLiveDrawer.innerHTML = ''
+    if (liveActivities.length === 0) {
+      const empty = document.createElement('div')
+      empty.className = 'chat-work-item'
+      empty.textContent = liveLatestLine || 'Waiting for agent steps…'
+      chatLiveDrawer.appendChild(empty)
+      return
+    }
+    const sum = document.createElement('div')
+    sum.className = 'chat-work-item'
+    sum.style.fontWeight = '600'
+    sum.innerHTML = `${ACTIVITY_ICONS.tool}<span>${summarizeActivities(liveActivities)}</span>`
+    chatLiveDrawer.appendChild(sum)
+    for (const act of liveActivities) {
+      const item = document.createElement('div')
+      item.className = 'chat-work-item'
+      item.innerHTML =
+        `<span style="display:inline-flex;opacity:0.75;flex-shrink:0;">${ACTIVITY_ICONS[act.kind]}</span>` +
+        `<span class="chat-work-item-label"></span>` +
+        (act.detail ? `<span class="chat-work-item-detail"></span>` : '')
+      item.querySelector('.chat-work-item-label')!.textContent = act.label
+      if (act.detail) {
+        item.querySelector('.chat-work-item-detail')!.textContent = act.detail
+      }
+      chatLiveDrawer.appendChild(item)
+    }
+    chatLiveDrawer.scrollTop = chatLiveDrawer.scrollHeight
+  }
+
+  chatLiveToggle.addEventListener('click', () => {
+    liveExpanded = !liveExpanded
+    renderLiveDrawer()
+  })
+
+  const setRunningUi = (running: boolean, text = '', startedAt?: number, activities?: ChatActivityItem[]) => {
     chatBusy = running
     chatLiveBar.classList.toggle('visible', running)
-    if (text) chatLiveText.textContent = text
+    if (running) {
+      liveStartedAt = startedAt ?? (liveStartedAt || Date.now())
+      if (text) liveLatestLine = text
+      if (activities) liveActivities = [...activities]
+      if (liveTimer === null) {
+        liveTimer = window.setInterval(() => {
+          const elapsed = liveStartedAt ? formatDuration(Date.now() - liveStartedAt) : '0s'
+          chatLiveText.textContent = liveLatestLine ? `Working for ${elapsed} · ${liveLatestLine}` : `Working for ${elapsed}…`
+        }, 1000)
+      }
+      renderLiveDrawer()
+    } else {
+      if (liveTimer !== null) {
+        clearInterval(liveTimer)
+        liveTimer = null
+      }
+      liveStartedAt = 0
+      liveLatestLine = ''
+      liveActivities = []
+      liveExpanded = false
+      chatLiveBar.classList.remove('live-open')
+    }
     updateChatSendState()
   }
 
@@ -634,9 +707,14 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
   })
 
   orca.plugin.on('pen.jobProgress', (payload) => {
-    const data = payload as { jobId?: string; line?: string }
-    if (!activeJobId || data?.jobId !== activeJobId || !data.line) return
-    chatLiveText.textContent = data.line
+    const data = payload as { jobId?: string; line?: string; activity?: ChatActivityItem }
+    if (!activeJobId || data?.jobId !== activeJobId) return
+    if (data.line) liveLatestLine = data.line
+    if (data.activity) {
+      liveActivities.push(data.activity)
+      if (liveActivities.length > 60) liveActivities.shift()
+    }
+    renderLiveDrawer()
   })
 
   orca.plugin.on('pen.jobDocument', (payload) => {
@@ -797,7 +875,7 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
         }
         if (job.status === 'running') {
           activeJobId = job.jobId
-          setRunningUi(true, job.logs[job.logs.length - 1] ?? 'Running…')
+          setRunningUi(true, job.logs[job.logs.length - 1] ?? 'Running…', job.startedAt, job.activities)
           saveChatSession()
           if (job.documentJson) {
             const parsed = parsePenDocument(job.documentJson)
