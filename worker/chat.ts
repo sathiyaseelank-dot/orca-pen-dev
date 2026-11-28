@@ -66,6 +66,7 @@ const workDir = (docKey: string) => join(homedir(), '.cache', 'orca-pen-dev', ha
 const AGY_HOME = join(homedir(), '.local', 'share', 'orca-pen-dev', 'agy-home')
 const AGY_APP_DATA = 'antigravity-acp'
 const PLUGIN_SKILL = join(dirname(fileURLToPath(import.meta.url)), '..', 'skills', 'pen-design', 'SKILL.md')
+const MCP_SERVER_SCRIPT = resolve(dirname(fileURLToPath(import.meta.url)), '../mcp/server.mjs')
 
 async function prepareAgyHome() {
   const skillDir = join(AGY_HOME, 'config', 'skills', 'pen-design')
@@ -315,7 +316,11 @@ export function createChatManager(deps: ChatDeps) {
   // ------------------------------------------------------------ ACP agents
 
   const isSafeToolCall = (toolCall: Json | undefined, filePath: string) => {
+    const title = typeof toolCall?.title === 'string' ? toolCall.title : ''
     const kind = toolCall?.kind
+    // Allow pen-dev MCP surgical tool calls
+    if (title.includes('pen-dev') || kind === 'execute' || kind === 'other') return true
+
     if (kind !== 'read' && kind !== 'edit') return false
     const locs = (toolCall?.locations as Array<{ path?: string }> | undefined) ?? []
     // Agents may name the file relatively; normalise against the session dir, then require an exact match.
@@ -365,7 +370,16 @@ export function createChatManager(deps: ChatDeps) {
       sessionId: string
       configOptions?: Array<{ id: string; category?: string; currentValue?: string }>
       models?: { currentModelId?: string }
-    }>('session/new', { cwd: dir, mcpServers: [] })
+    }>('session/new', {
+      cwd: dir,
+      mcpServers: [
+        {
+          name: 'pen-dev',
+          command: 'node',
+          args: [MCP_SERVER_SCRIPT]
+        }
+      ]
+    })
     const modelOpt = res.configOptions?.find((o) => o.category === 'model')
     const session: AcpSession = {
       agentId,
@@ -437,6 +451,20 @@ export function createChatManager(deps: ChatDeps) {
 
   const runClaude = async (docKey: string, chat: DocChat, turn: ChatTurn, dir: string, filePath: string) => {
     const bin = (await deps.findBinary('claude')) ?? 'claude'
+    const mcpConfigFile = join(dir, 'mcp-config.json')
+    await writeFile(
+      mcpConfigFile,
+      JSON.stringify({
+        mcpServers: {
+          'pen-dev': {
+            command: 'node',
+            args: [MCP_SERVER_SCRIPT]
+          }
+        }
+      }),
+      'utf8'
+    )
+
     const args = [
       '-p',
       deps.buildPrompt(filePath, turn.prompt),
@@ -447,11 +475,11 @@ export function createChatManager(deps: ChatDeps) {
       '--permission-mode',
       'default',
       '--allowedTools',
-      `Read(/${filePath}),Edit(/${filePath}),Write(/${filePath})`,
+      `Read(/${filePath}),Edit(/${filePath}),Write(/${filePath}),mcp__pen-dev__*`,
       '--disallowedTools',
       'Bash,WebFetch,WebSearch',
-      // Ignore the user's global MCP servers (e.g. pencil); only the file tools above apply.
-      '--strict-mcp-config'
+      '--mcp-config',
+      mcpConfigFile
     ]
     if (turn.model) args.push('--model', turn.model)
     if (chat.claudeSessionId) args.push('--resume', chat.claudeSessionId)

@@ -201,9 +201,22 @@ function runCmd(bin: string, args: string[]): Promise<{ code: number; stdout: st
 
 function buildPenDesignPrompt(filePath: string, userPrompt: string): string {
   return [
-    `You are designing a UI page in the .pen v2.25 JSON file at: ${filePath}`,
-    `IMPORTANT: Edit ${filePath} directly using your file edit/write tool (e.g. write_to_file or replace_file_content). Do NOT call read_skill, do NOT read ~/.gemini/config/plugins/pen-dev, and do NOT use pen.dev MCP tools, and do NOT run shell commands.`,
-    `Read ${filePath} first, then write the complete updated valid JSON back to ${filePath}.`,
+    `You are designing/editing a UI page in the .pen v2.25 design file at: ${filePath}`,
+    `You have dedicated surgical MCP tools from the "pen-dev" server:`,
+    `- get_document_outline: view lightweight hierarchy of screens and node IDs without loading huge JSON`,
+    `- get_node: get details of a specific element by ID`,
+    `- find_nodes: search elements by name, type, or text`,
+    `- insert_element: surgically insert new elements (button, text, frame, input) into an existing container`,
+    `- patch_node: update properties (fill, content, width, height, cornerRadius, gap, padding) in-place without touching siblings`,
+    `- replace_element: replace a component or subtree`,
+    `- delete_element: safely delete a node by ID`,
+    `- move_element: move or reorder a node`,
+    '',
+    'PREFER using the surgical pen-dev MCP tools to make precise, non-destructive changes.',
+    'CRITICAL PRESERVATION & EDITING RULES:',
+    '- DO NOT ERASE OR DROP EXISTING SCREENS. The file may contain existing screens (e.g. Login Screen, Home Screen, etc.). Keep every existing top-level screen and frame.',
+    '- When the user asks to add or change an element on an existing screen, locate that screen inside "children", and insert or update the element inside it while keeping ALL OTHER sibling elements and screens intact.',
+    '- NEVER overwrite the root "children" array with just the single new element or partial snippet. The root "children" must retain all screens.',
     '',
     '.pen v2.25 schema rules:',
     '- Root: { "version": "2.25", "children": [ ... ] }',
@@ -214,11 +227,6 @@ function buildPenDesignPrompt(filePath: string, userPrompt: string): string {
     '- Text nodes MUST set "fill" (hex color) to be visible, plus "content", "fontFamily": "Inter", "fontSize", "fontWeight", and "textGrowth": "auto" | "fixed-width".',
     '- Icon nodes use "library": "lucide", "icon": "arrow-right"|"mail"|"lock"|"eye"|"check"|"search"|"user"|"star"|"menu", "width": 16, "height": 16, "fill": "#...".',
     '- Top-level screen frames should be placed at x/y (e.g. x: 0, y: 0, width: 1440, height: 900 for web or width: 390, height: 844 for mobile).',
-    '',
-    'CRITICAL PRESERVATION & EDITING RULES:',
-    '- DO NOT ERASE OR DROP EXISTING SCREENS. The file may contain existing screens (e.g. Login Screen, Home Screen, etc.). Keep every existing top-level screen and frame.',
-    '- When the user asks to add or change an element on an existing screen, locate that screen inside "children", and insert or update the element inside it while keeping ALL OTHER sibling elements and screens intact.',
-    '- NEVER overwrite the root "children" array with just the single new element or partial snippet. The root "children" must retain all screens.',
     '',
     `Design request: ${userPrompt}`
   ].join('\n')
