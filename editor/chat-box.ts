@@ -69,10 +69,7 @@ const DEFAULT_AGENTS: CliAgentInfo[] = [
   { id: 'claude', label: 'Claude Code', bin: 'claude', penAgent: 'claude', installed: true },
   { id: 'codex', label: 'OpenAI Codex', bin: 'codex', penAgent: 'codex', installed: true },
   { id: 'agy', label: 'Antigravity', bin: 'agy', penAgent: 'agy', installed: true },
-  { id: 'copilot', label: 'GitHub Copilot', bin: 'copilot', penAgent: 'copilot', installed: true },
-  { id: 'gemini', label: 'Gemini CLI', bin: 'gemini', penAgent: 'google', installed: false },
-  { id: 'opencode', label: 'OpenCode', bin: 'opencode', penAgent: 'openrouter', installed: false },
-  { id: 'cursor', label: 'Cursor', bin: 'cursor', penAgent: 'cursor', installed: false }
+  { id: 'copilot', label: 'GitHub Copilot', bin: 'copilot', penAgent: 'copilot', installed: true }
 ]
 
 const AGENT_MODELS: Record<string, ModelOption[]> = {
@@ -246,20 +243,20 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
     }
     const hideTip = () => tooltip.classList.remove('visible')
 
-    // Left vertical agent icon rail
+    // Left vertical agent icon rail (installed CLI agents only)
     const rail = document.createElement('div')
     rail.className = 'agent-rail'
-    for (const agent of cliAgents) {
+    const installedAgents = cliAgents.filter((a) => a.installed)
+    for (const agent of installedAgents) {
       const btn = document.createElement('button')
-      btn.className =
-        'agent-rail-btn' + (agent.id === selectedAgentId ? ' active' : '') + (!agent.installed ? ' missing' : '')
+      btn.className = 'agent-rail-btn' + (agent.id === selectedAgentId ? ' active' : '')
       btn.innerHTML = AGENT_SVGS[agent.id] ?? agent.bin.slice(0, 2)
       const agentModels = AGENT_MODELS[agent.id] ?? []
       const previewModel =
         agent.id === selectedAgentId
           ? getActiveGroup()?.baseName ?? selectedModel
           : groupModels(agentModels)[0]?.baseName ?? ''
-      const tipText = `${agent.label}${previewModel ? ` · ${previewModel}` : ''}${agent.installed ? '' : ' (missing)'}`
+      const tipText = `${agent.label}${previewModel ? ` · ${previewModel}` : ''}`
       btn.addEventListener('mouseenter', () => showTip(btn, tipText))
       btn.addEventListener('mouseleave', hideTip)
       btn.onclick = async () => {
