@@ -51,7 +51,8 @@ export interface ChatDeps {
   buildPrompt: (filePath: string, userPrompt: string) => string
 }
 
-const DENY_CONFIG = JSON.stringify({ permission: { bash: 'deny', webfetch: 'deny' } })
+// Edits go through request_permission (isSafeToolCall); no shell, web, or paths outside the work dir.
+const DENY_CONFIG = JSON.stringify({ permission: { edit: 'ask', bash: 'deny', webfetch: 'deny', external_directory: 'deny' } })
 const STORE_DIR = join(homedir(), '.config', 'orca-pen-dev', 'chats')
 const MAX_TURNS = 30
 const MAX_TEXT = 20000
@@ -236,8 +237,8 @@ export function createChatManager(deps: ChatDeps) {
         const chat = chats.get(docKey)
         if (!chat) return
         try {
-          await mkdir(STORE_DIR, { recursive: true })
-          await writeFile(join(STORE_DIR, `${hashKey(docKey)}.json`), JSON.stringify(chat), 'utf8')
+          await ensurePrivateDir(STORE_DIR)
+          await writeFile(join(STORE_DIR, `${hashKey(docKey)}.json`), JSON.stringify(chat), { encoding: 'utf8', mode: 0o600 })
         } catch {}
       }, 400)
     )
@@ -442,12 +443,15 @@ export function createChatManager(deps: ChatDeps) {
       '--output-format',
       'stream-json',
       '--verbose',
+      // Only design.pen may be read or written; anything else needs approval, which -p denies.
       '--permission-mode',
-      'acceptEdits',
+      'default',
       '--allowedTools',
-      'Read,Edit,Write',
+      `Read(/${filePath}),Edit(/${filePath}),Write(/${filePath})`,
       '--disallowedTools',
-      'Bash,WebFetch,WebSearch'
+      'Bash,WebFetch,WebSearch',
+      // Ignore the user's global MCP servers (e.g. pencil); only the file tools above apply.
+      '--strict-mcp-config'
     ]
     if (turn.model) args.push('--model', turn.model)
     if (chat.claudeSessionId) args.push('--resume', chat.claudeSessionId)
