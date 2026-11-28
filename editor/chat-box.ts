@@ -36,6 +36,72 @@ interface ChatMessage {
   activities?: ChatActivityItem[]
 }
 
+const escapeHtml = (t: string) =>
+  t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+
+const inlineMd = (t: string) =>
+  escapeHtml(t)
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>')
+
+// Small, escape-first markdown renderer for assistant replies (Orca-style).
+function renderMarkdown(text: string): string {
+  const out: string[] = []
+  let list: 'ul' | 'ol' | null = null
+  let inCode = false
+  let code: string[] = []
+  const closeList = () => {
+    if (list) out.push(`</${list}>`)
+    list = null
+  }
+  for (const line of text.split('\n')) {
+    if (line.trim().startsWith('```')) {
+      if (inCode) {
+        out.push(`<pre><code>${escapeHtml(code.join('\n'))}</code></pre>`)
+        code = []
+        inCode = false
+      } else {
+        closeList()
+        inCode = true
+      }
+      continue
+    }
+    if (inCode) {
+      code.push(line)
+      continue
+    }
+    const h = line.match(/^(#{1,4})\s+(.*)$/)
+    const ul = line.match(/^\s*[-*]\s+(.*)$/)
+    const ol = line.match(/^\s*\d+[.)]\s+(.*)$/)
+    if (h) {
+      closeList()
+      out.push(`<h4>${inlineMd(h[2])}</h4>`)
+    } else if (ul || ol) {
+      const kind = ul ? 'ul' : 'ol'
+      if (list !== kind) {
+        closeList()
+        out.push(`<${kind}>`)
+        list = kind
+      }
+      out.push(`<li>${inlineMd((ul ?? ol)![1])}</li>`)
+    } else if (!line.trim()) {
+      closeList()
+    } else {
+      closeList()
+      out.push(`<p>${inlineMd(line)}</p>`)
+    }
+  }
+  if (inCode) out.push(`<pre><code>${escapeHtml(code.join('\n'))}</code></pre>`)
+  closeList()
+  return out.join('')
+}
+
+const COPY_ICON =
+  '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>'
+const CHECK_ICON =
+  '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>'
+
 export interface ChatBoxOptions {
   mount: HTMLElement
   getDocKey: () => string
@@ -214,7 +280,9 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
   const chatPickerPopover = dock.querySelector('#chat-picker-popover') as HTMLElement
   const chatSend = dock.querySelector('#chat-send') as HTMLButtonElement
 
-  const getChatStorageKey = () => `orca-pen-dev:chat:${options.getDocKey()}`
+  // Locked when the session syncs so edits that change the doc key can't orphan history.
+  let chatDocKey = ''
+  const getChatStorageKey = () => `orca-pen-dev:chat:${chatDocKey || options.getDocKey()}`
 
   const saveChatSession = () => {
     try {
@@ -333,10 +401,29 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
         }
 
         div.appendChild(wrap)
+      }
+      if (msg.role === 'assistant') {
         const ans = document.createElement('div')
-        ans.className = 'chat-work-answer'
-        ans.textContent = msg.text
+        ans.className = 'chat-work-answer chat-md'
+        ans.innerHTML = renderMarkdown(msg.text)
         div.appendChild(ans)
+
+        const meta = document.createElement('div')
+        meta.className = 'chat-msg-meta'
+        const copyBtn = document.createElement('button')
+        copyBtn.className = 'chat-msg-copy'
+        copyBtn.title = 'Copy'
+        copyBtn.innerHTML = COPY_ICON
+        copyBtn.onclick = () => {
+          void navigator.clipboard?.writeText(msg.text).then(() => {
+            copyBtn.innerHTML = CHECK_ICON
+            setTimeout(() => (copyBtn.innerHTML = COPY_ICON), 1200)
+          })
+        }
+        const time = document.createElement('span')
+        time.textContent = new Date(msg.ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+        meta.append(copyBtn, time)
+        div.appendChild(meta)
       } else {
         div.textContent = msg.text
       }
@@ -749,6 +836,7 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
 
   window.addEventListener('focus', () => {
     void refreshInstalledAgents()
+    if (activeJobId) void refreshFromWorker()
   })
 
   window.addEventListener('click', () => {
@@ -901,6 +989,7 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
   }
 
   const syncSession = () => {
+    chatDocKey = options.getDocKey()
     let savedLiveStartedAt = 0
     let savedLiveLine = ''
     let savedLiveActivities: ChatActivityItem[] = []
@@ -938,8 +1027,12 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
       setRunningUi(false)
     }
 
-    // Re-attach or collect finished job from worker after tab switch
-    void (async () => {
+    void refreshFromWorker(true)
+  }
+
+  // Re-attach to a running job or collect one that finished while this tab was hidden.
+  const refreshFromWorker = async (clearOnError = false) => {
+    {
       try {
         const res = (await orca.plugin.request('pen.getJobState', {
           docKey: options.getDocKey(),
@@ -960,12 +1053,17 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
         setRunningUi(false)
         saveChatSession()
       } catch {
+        if (!clearOnError) return
         activeJobId = null
         setRunningUi(false)
         saveChatSession()
       }
-    })()
+    }
   }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && activeJobId) void refreshFromWorker()
+  })
 
   chatSend.addEventListener('click', () => void sendChatPrompt())
   chatInput.addEventListener('keydown', (e) => {

@@ -442,7 +442,32 @@ style.textContent = `
   .chat-work-item-detail {
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0.78;
   }
-  .chat-work-answer { white-space: pre-wrap; font-size: 13px; line-height: 1.5; }
+  .chat-work-answer { font-size: 13px; line-height: 1.55; }
+  .chat-md p { margin: 0 0 6px; }
+  .chat-md p:last-child { margin-bottom: 0; }
+  .chat-md h4 { margin: 8px 0 4px; font-size: 13.5px; font-weight: 600; }
+  .chat-md ul, .chat-md ol { margin: 0 0 6px; padding-left: 18px; }
+  .chat-md li { margin: 2px 0; }
+  .chat-md code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px;
+    background: var(--orca-muted, rgba(128,128,128,0.1));
+    border: 1px solid var(--orca-border, rgba(128,128,128,0.18));
+    border-radius: 5px; padding: 0 4px;
+  }
+  .chat-md pre {
+    margin: 4px 0 6px; padding: 8px 10px; overflow-x: auto; border-radius: 8px;
+    background: var(--orca-muted, rgba(128,128,128,0.08));
+  }
+  .chat-md pre code { border: none; background: none; padding: 0; }
+  .chat-msg-meta {
+    display: flex; align-items: center; gap: 8px; margin-top: 2px;
+    font-size: 11px; color: var(--orca-muted-foreground, #71717a);
+  }
+  .chat-msg-copy {
+    display: inline-flex; background: none; border: none; padding: 2px; cursor: pointer;
+    color: inherit; border-radius: 4px;
+  }
+  .chat-msg-copy:hover { color: var(--orca-foreground, #18181b); }
   .chat-msg.error {
     align-self: flex-start; max-width: 94%;
     color: #ef4444; background: rgba(239,68,68,0.08);
@@ -2243,6 +2268,15 @@ chatBox = createChatBox({
 applyTransform()
 session = await start()
 loadFromText(session.value, true)
+// Give the doc a stable key up front so chat history doesn't move when the design changes.
+if (!session.readOnly && !currentDoc.fileToken) {
+  const oldChatKey = `orca-pen-dev:chat:${getDocStateKey(currentDoc)}`
+  const newChatKey = `orca-pen-dev:chat:${await ensureStableDocKey()}`
+  try {
+    const old = localStorage.getItem(oldChatKey)
+    if (old && !localStorage.getItem(newChatKey)) localStorage.setItem(newChatKey, old)
+  } catch {}
+}
 chatBox.syncSession()
 session.onReplace((value) => loadFromText(value, false))
 orca.on('theme', () => renderAll())
