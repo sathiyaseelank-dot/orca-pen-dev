@@ -51,6 +51,7 @@ export interface ChatDeps {
   buildPrompt: (filePath: string, userPrompt: string) => string
 }
 
+const DENY_CONFIG = JSON.stringify({ permission: { bash: 'deny', webfetch: 'deny' } })
 const STORE_DIR = join(homedir(), '.config', 'orca-pen-dev', 'chats')
 const MAX_TURNS = 30
 const MAX_TEXT = 20000
@@ -321,7 +322,7 @@ export function createChatManager(deps: ChatDeps) {
     return locs.length > 0 && locs.every((l) => typeof l.path === 'string' && resolve(dir, l.path) === filePath)
   }
 
-  const getAcpSession = async (docKey: string, agentId: 'agy' | 'opencode', dir: string, filePath: string) => {
+  const getAcpSession = async (docKey: string, agentId: 'agy' | 'opencode' | 'kilo', dir: string, filePath: string) => {
     const existing = acpByDoc.get(docKey)
     if (existing && existing.agentId === agentId && existing.client.alive) return existing
     existing?.client.kill()
@@ -335,7 +336,8 @@ export function createChatManager(deps: ChatDeps) {
             OPENCODE_CLIENT: 'acp',
             OPENCODE_ENABLE_QUESTION_TOOL: 'false',
             // No shell or web access; file edits stay inside the session dir.
-            OPENCODE_CONFIG_CONTENT: JSON.stringify({ permission: { bash: 'deny', webfetch: 'deny' } })
+            OPENCODE_CONFIG_CONTENT: DENY_CONFIG,
+            KILO_CONFIG_CONTENT: DENY_CONFIG
           })
     if (agentId === 'agy') await prepareAgyHome()
     const args = agentId === 'agy' ? ['acp', '--gemini-dir', AGY_HOME, '--app-data-dir', AGY_APP_DATA] : ['acp']
@@ -378,7 +380,7 @@ export function createChatManager(deps: ChatDeps) {
     return session
   }
 
-  const runAcp = async (docKey: string, turn: ChatTurn, agentId: 'agy' | 'opencode', dir: string, filePath: string) => {
+  const runAcp = async (docKey: string, turn: ChatTurn, agentId: 'agy' | 'opencode' | 'kilo', dir: string, filePath: string) => {
     const session = await getAcpSession(docKey, agentId, dir, filePath)
     const { client, sessionId } = session
 
@@ -498,10 +500,7 @@ export function createChatManager(deps: ChatDeps) {
     const m = turn.model
     let bin: string
     let args: string[]
-    if (turn.agentId === 'kilo') {
-      bin = 'kilo'
-      args = ['run', ...(m ? ['-m', m] : []), prompt]
-    } else if (turn.agentId === 'copilot') {
+    if (turn.agentId === 'copilot') {
       bin = 'copilot'
       args = ['-p', prompt, '--no-ask-user', ...(m ? ['--model', m] : [])]
     } else {
@@ -598,7 +597,7 @@ export function createChatManager(deps: ChatDeps) {
           await writeFile(filePath, initial, { encoding: 'utf8', mode: 0o600 })
           stopWatch = watchDoc(docKey, turn, filePath, initial, fileToken)
           let status: ChatTurn['status']
-          if (turn.agentId === 'agy' || turn.agentId === 'opencode') {
+          if (turn.agentId === 'agy' || turn.agentId === 'opencode' || turn.agentId === 'kilo') {
             status = await runAcp(docKey, turn, turn.agentId, dir, filePath)
           } else if (turn.agentId === 'claude') {
             status = await runClaude(docKey, chat, turn, dir, filePath)
