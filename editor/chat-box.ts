@@ -14,6 +14,14 @@ export interface ModelOption {
   label: string
 }
 
+export type EffortLevel = 'low' | 'medium' | 'high' | 'xhigh'
+
+interface GroupedModel {
+  baseName: string
+  efforts: Partial<Record<EffortLevel, string>>
+  fallbackId: string
+}
+
 export interface ChatBoxOptions {
   mount: HTMLElement
   getDocument: () => PenDocument
@@ -24,13 +32,21 @@ export interface ChatBoxOptions {
   initialState?: {
     agentId?: string
     model?: string
+    effort?: EffortLevel
     executionMode?: 'canvas' | 'terminal'
   }
 }
 
 export interface ChatBoxHandle {
-  getState: () => { agentId: string; model: string; executionMode: 'canvas' | 'terminal' }
+  getState: () => { agentId: string; model: string; effort: EffortLevel; executionMode: 'canvas' | 'terminal' }
 }
+
+const EFFORT_LABELS: Array<{ key: EffortLevel; short: string }> = [
+  { key: 'low', short: 'Low' },
+  { key: 'medium', short: 'Med' },
+  { key: 'high', short: 'High' },
+  { key: 'xhigh', short: 'XHigh' }
+]
 
 const DEFAULT_AGENTS: CliAgentInfo[] = [
   { id: 'claude', label: 'Claude Code', bin: 'claude', penAgent: 'claude', installed: true },
@@ -88,10 +104,31 @@ const AGENT_MODELS: Record<string, ModelOption[]> = {
   ]
 }
 
+function groupModels(models: ModelOption[]): GroupedModel[] {
+  const groups = new Map<string, GroupedModel>()
+  for (const m of models) {
+    const effortMatch = m.id.match(/-(low|medium|high|xhigh)$/)
+    const labelEffort = m.label.match(/\s*\((Low|Medium|High|XHigh)\)$/i)
+    // Only collapse into effort group if id has -low/-medium/-high/-xhigh and there are multiple or it's Gemini
+    const canGroup = Boolean(effortMatch && labelEffort && !m.id.startsWith('gpt-oss'))
+    const baseName = canGroup ? m.label.replace(/\s*\((Low|Medium|High|XHigh)\)$/i, '').trim() : m.label
+    let g = groups.get(baseName)
+    if (!g) {
+      g = { baseName, efforts: {}, fallbackId: m.id }
+      groups.set(baseName, g)
+    }
+    if (canGroup && effortMatch) {
+      g.efforts[effortMatch[1] as EffortLevel] = m.id
+    }
+  }
+  return Array.from(groups.values())
+}
+
 export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
   let cliAgents = [...DEFAULT_AGENTS]
   let selectedAgentId = options.initialState?.agentId || 'claude'
   let executionMode: 'canvas' | 'terminal' = options.initialState?.executionMode || 'canvas'
+  let selectedEffort: EffortLevel = options.initialState?.effort || 'medium'
   const initialModels = AGENT_MODELS[selectedAgentId] ?? AGENT_MODELS.claude
   let selectedModel =
     options.initialState?.model && initialModels.some((m) => m.id === options.initialState?.model)
@@ -126,7 +163,7 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
               <span id="chat-model-label"></span>
               <span style="opacity:0.6;">⌄</span>
             </button>
-            <div class="chat-popover right" id="chat-model-popover"></div>
+            <div class="chat-popover right model-popover" id="chat-model-popover"></div>
           </div>
           <span class="chat-spinner" id="chat-spinner"></span>
           <button class="chat-send-btn" id="chat-send" title="Send (Enter)">
@@ -153,6 +190,11 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
 
   const getActiveAgent = (): CliAgentInfo => cliAgents.find((a) => a.id === selectedAgentId) ?? cliAgents[0]
 
+  const getActiveGroup = (): GroupedModel | undefined => {
+    const groups = groupModels(AGENT_MODELS[selectedAgentId] ?? [])
+    return groups.find((g) => g.fallbackId === selectedModel || Object.values(g.efforts).includes(selectedModel)) ?? groups[0]
+  }
+
   const renderAgentButton = () => {
     const agent = getActiveAgent()
     chatAgentLabel.textContent = executionMode === 'terminal' ? `${agent.label} (Term)` : agent.label
@@ -160,9 +202,16 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
   }
 
   const renderModelButton = () => {
-    const models = AGENT_MODELS[selectedAgentId] ?? []
-    const found = models.find((m) => m.id === selectedModel)
-    chatModelLabel.textContent = found ? found.label : selectedModel || 'default'
+    const group = getActiveGroup()
+    if (!group) {
+      chatModelLabel.textContent = selectedModel || 'default'
+      return
+    }
+    const effortShort = EFFORT_LABELS.find((e) => e.key === selectedEffort)?.short ?? 'Med'
+    const hasEfforts = Object.keys(group.efforts).length > 0
+    chatModelLabel.innerHTML = hasEfforts
+      ? `<span style="font-weight:500;">${group.baseName}</span> <span style="opacity:0.65;">${effortShort}</span>`
+      : `<span>${group.baseName}</span>`
   }
 
   const refreshModelsForAgent = async (agentId: string) => {
@@ -233,26 +282,77 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
 
   const renderModelPopover = () => {
     chatModelPopover.innerHTML = ''
-    const agent = getActiveAgent()
-    const models = AGENT_MODELS[agent.id] ?? []
-    const head = document.createElement('div')
-    head.className = 'popover-head'
-    head.textContent = `${agent.label} Models`
-    chatModelPopover.appendChild(head)
+    chatModelPopover.onclick = (e) => e.stopPropagation()
 
-    for (const m of models) {
-      const item = document.createElement('button')
-      item.className = 'popover-item' + (m.id === selectedModel ? ' active' : '')
-      item.innerHTML = `<span>${m.label}</span><span>${m.id === selectedModel ? '✓' : ''}</span>`
-      item.onclick = (e) => {
-        e.stopPropagation()
-        selectedModel = m.id
+    // Search row
+    const searchRow = document.createElement('div')
+    searchRow.className = 'model-search-row'
+    searchRow.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>`
+    const searchInput = document.createElement('input')
+    searchInput.className = 'model-search-input'
+    searchInput.placeholder = 'Search models...'
+    searchRow.appendChild(searchInput)
+    chatModelPopover.appendChild(searchRow)
+
+    // Model list
+    const listEl = document.createElement('div')
+    listEl.className = 'model-list'
+    chatModelPopover.appendChild(listEl)
+
+    const allGroups = groupModels(AGENT_MODELS[selectedAgentId] ?? [])
+    const renderItems = (query: string) => {
+      listEl.innerHTML = ''
+      const q = query.trim().toLowerCase()
+      const filtered = q ? allGroups.filter((g) => g.baseName.toLowerCase().includes(q)) : allGroups
+      if (filtered.length === 0) {
+        listEl.innerHTML = `<div style="padding:10px;font-size:12px;opacity:0.55;text-align:center;">No matching models</div>`
+        return
+      }
+      const activeGroup = getActiveGroup()
+      for (const g of filtered) {
+        const isActive = activeGroup?.baseName === g.baseName
+        const btn = document.createElement('button')
+        btn.className = 'model-item' + (isActive ? ' active' : '')
+        btn.innerHTML = `<span>${g.baseName}</span><span>${isActive ? '✓' : ''}</span>`
+        btn.onclick = () => {
+          selectedModel = g.efforts[selectedEffort] ?? Object.values(g.efforts)[0] ?? g.fallbackId
+          renderModelButton()
+          chatModelPopover.classList.remove('open')
+          options.onStateChange?.()
+        }
+        listEl.appendChild(btn)
+      }
+    }
+
+    searchInput.addEventListener('input', () => renderItems(searchInput.value))
+    renderItems('')
+
+    // Effort bar
+    const effortBar = document.createElement('div')
+    effortBar.className = 'model-effort-bar'
+    effortBar.innerHTML = `<span>Effort</span>`
+    const pills = document.createElement('div')
+    pills.className = 'effort-pills'
+    for (const { key, short } of EFFORT_LABELS) {
+      const btn = document.createElement('button')
+      btn.className = 'effort-btn' + (selectedEffort === key ? ' active' : '')
+      btn.textContent = short
+      btn.onclick = () => {
+        selectedEffort = key
+        const g = getActiveGroup()
+        if (g?.efforts[key]) {
+          selectedModel = g.efforts[key]!
+        }
         renderModelButton()
-        chatModelPopover.classList.remove('open')
+        renderModelPopover()
         options.onStateChange?.()
       }
-      chatModelPopover.appendChild(item)
+      pills.appendChild(btn)
     }
+    effortBar.appendChild(pills)
+    chatModelPopover.appendChild(effortBar)
+
+    requestAnimationFrame(() => searchInput.focus())
   }
 
   const updateChatSendState = () => {
@@ -276,8 +376,9 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
   chatModelBtn.addEventListener('click', (e) => {
     e.stopPropagation()
     chatAgentPopover.classList.remove('open')
-    renderModelPopover()
-    chatModelPopover.classList.toggle('open')
+    const willOpen = !chatModelPopover.classList.contains('open')
+    if (willOpen) renderModelPopover()
+    chatModelPopover.classList.toggle('open', willOpen)
   })
 
   window.addEventListener('click', () => {
@@ -388,6 +489,6 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
   })()
 
   return {
-    getState: () => ({ agentId: selectedAgentId, model: selectedModel, executionMode })
+    getState: () => ({ agentId: selectedAgentId, model: selectedModel, effort: selectedEffort, executionMode })
   }
 }

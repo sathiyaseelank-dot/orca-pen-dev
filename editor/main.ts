@@ -430,6 +430,47 @@ style.textContent = `
   .popover-item:hover { background: var(--orca-muted, rgba(128,128,128,0.12)); }
   .popover-item.active { background: rgba(59,130,246,0.12); color: #2563eb; font-weight: 500; }
   .popover-item.disabled { opacity: 0.45; }
+  .model-popover { width: 290px; padding: 0; overflow: hidden; max-height: none; }
+  .model-search-row {
+    display: flex; align-items: center; gap: 7px; padding: 9px 11px;
+    border-bottom: 1px solid var(--orca-border, rgba(0,0,0,0.08));
+    color: var(--orca-muted-foreground, #71717a);
+  }
+  .model-search-input {
+    width: 100%; border: none; background: transparent; outline: none;
+    color: var(--orca-foreground, #18181b); font-size: 12.5px; font-family: inherit;
+  }
+  .model-search-input::placeholder { color: var(--orca-muted-foreground, #9ca3af); }
+  .model-list {
+    max-height: 210px; overflow-y: auto; padding: 5px;
+    display: flex; flex-direction: column; gap: 2px;
+  }
+  .model-item {
+    border: 1px solid transparent; background: transparent; color: inherit;
+    text-align: left; padding: 7px 9px; font-size: 12.5px; border-radius: 8px;
+    cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .model-item:hover { background: var(--orca-muted, rgba(128,128,128,0.1)); }
+  .model-item.active {
+    background: var(--orca-muted, rgba(128,128,128,0.14));
+    border-color: var(--orca-border, rgba(0,0,0,0.15));
+    font-weight: 500;
+  }
+  .model-effort-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 7px 10px; border-top: 1px solid var(--orca-border, rgba(0,0,0,0.08));
+    font-size: 11.5px; color: var(--orca-muted-foreground, #71717a);
+  }
+  .effort-pills { display: flex; align-items: center; gap: 2px; }
+  .effort-btn {
+    border: none; background: transparent; color: var(--orca-muted-foreground, #71717a);
+    padding: 4px 8px; border-radius: 7px; font-size: 11.5px; font-weight: 500; cursor: pointer;
+  }
+  .effort-btn:hover { color: var(--orca-foreground, #18181b); }
+  .effort-btn.active {
+    background: var(--orca-muted, rgba(128,128,128,0.16));
+    color: var(--orca-foreground, #18181b);
+  }
   .chat-send-btn {
     width: 28px; height: 28px; border-radius: 999px; border: none;
     background: var(--orca-muted, #e4e4e7);
