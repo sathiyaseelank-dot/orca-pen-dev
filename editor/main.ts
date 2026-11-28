@@ -471,6 +471,55 @@ style.textContent = `
     background: var(--orca-muted, rgba(128,128,128,0.16));
     color: var(--orca-foreground, #18181b);
   }
+
+  /* Unified vertical agent rail + model picker popover */
+  .agent-model-popover {
+    width: 348px; padding: 0; overflow: visible; max-height: none;
+    flex-direction: row;
+  }
+  .agent-rail {
+    width: 46px; flex-shrink: 0; padding: 6px 4px;
+    border-right: 1px solid var(--orca-border, rgba(0,0,0,0.08));
+    display: flex; flex-direction: column; align-items: center; gap: 4px;
+    max-height: 310px; overflow-y: auto;
+  }
+  .agent-rail-btn {
+    position: relative; width: 34px; height: 34px; border-radius: 8px;
+    border: none; background: transparent; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center;
+    transition: background 0.12s;
+  }
+  .agent-rail-btn:hover { background: var(--orca-muted, rgba(128,128,128,0.12)); }
+  .agent-rail-btn.active {
+    background: var(--orca-muted, rgba(128,128,128,0.15));
+  }
+  .agent-rail-btn.active::before {
+    content: ''; position: absolute; left: -4px; top: 6px; bottom: 6px;
+    width: 2.5px; border-radius: 2px; background: var(--orca-foreground, #18181b);
+  }
+  .agent-rail-btn.missing { opacity: 0.4; }
+  .agent-rail-btn[data-tip]:hover::after {
+    content: attr(data-tip); position: absolute; right: calc(100% + 8px); top: 50%;
+    transform: translateY(-50%); background: #18181b; color: #fff;
+    font-size: 11px; font-weight: 500; padding: 4px 8px; border-radius: 6px;
+    white-space: nowrap; pointer-events: none; z-index: 80;
+    box-shadow: 0 4px 12px rgba(0,0,0,0.2);
+  }
+  .agent-right-col {
+    flex: 1; min-width: 0; display: flex; flex-direction: column;
+  }
+  .agent-col-header {
+    padding: 7px 10px; border-bottom: 1px solid var(--orca-border, rgba(0,0,0,0.08));
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    font-size: 12px; font-weight: 600;
+  }
+  .mode-chip {
+    border: 1px solid var(--orca-border, rgba(0,0,0,0.12));
+    background: var(--orca-muted, rgba(128,128,128,0.08));
+    color: var(--orca-muted-foreground, #52525b);
+    border-radius: 6px; padding: 2px 7px; font-size: 10.5px; font-weight: 500; cursor: pointer;
+  }
+  .mode-chip:hover { color: var(--orca-foreground, #18181b); }
   .chat-send-btn {
     width: 28px; height: 28px; border-radius: 999px; border: none;
     background: var(--orca-muted, #e4e4e7);

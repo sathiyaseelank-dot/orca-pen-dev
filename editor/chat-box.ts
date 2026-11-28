@@ -41,6 +41,23 @@ export interface ChatBoxHandle {
   getState: () => { agentId: string; model: string; effort: EffortLevel; executionMode: 'canvas' | 'terminal' }
 }
 
+const AGENT_SVGS: Record<string, string> = {
+  claude:
+    '<svg width="18" height="18" viewBox="0 0 24 24" fill="none"><path d="M12 2v5M12 17v5M2 12h5M17 12h5M4.9 4.9l3.6 3.6M15.5 15.5l3.6 3.6M19.1 4.9l-3.6 3.6M8.5 15.5l-3.6 3.6M8.2 2.8l1.9 4.6M13.9 16.6l1.9 4.6M21.2 8.2l-4.6 1.9M7.4 13.9l-4.6 1.9" stroke="#D97757" stroke-width="2" stroke-linecap="round"/></svg>',
+  codex:
+    '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="8" r="4"/><circle cx="15.5" cy="11" r="4"/><circle cx="14" cy="15" r="4"/><circle cx="10" cy="15" r="4"/><circle cx="8.5" cy="11" r="4"/></svg>',
+  agy:
+    '<svg width="18" height="18" viewBox="0 0 24 24" fill="none"><defs><linearGradient id="agyG" x1="4" y1="20" x2="20" y2="4" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#3B82F6"/><stop offset="45%" stop-color="#22C55E"/><stop offset="75%" stop-color="#F59E0B"/><stop offset="100%" stop-color="#EF4444"/></linearGradient></defs><path d="M5 20C8.5 13 10.2 4 12 4s3.5 9 7 16c-1.8 0-3.2-2.2-7-2.2S6.8 20 5 20Z" fill="url(#agyG)"/></svg>',
+  copilot:
+    '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13a8 8 0 0 1 16 0v3a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-3Z"/><rect x="7" y="10" width="4" height="4" rx="1"/><rect x="13" y="10" width="4" height="4" rx="1"/><path d="M10 15v1M14 15v1"/></svg>',
+  gemini:
+    '<svg width="18" height="18" viewBox="0 0 24 24" fill="none"><path d="M12 2c1.2 5.2 4.8 8.8 10 10-5.2 1.2-8.8 4.8-10 10-1.2-5.2-4.8-8.8-10-10 5.2-1.2 8.8-4.8 10-10Z" fill="#4F46E5"/></svg>',
+  opencode:
+    '<svg width="18" height="18" viewBox="0 0 24 24" fill="none"><rect x="3" y="3" width="18" height="18" rx="4" fill="#18181b"/><path d="M8 9h8M8 13h5M8 16h8" stroke="#facc15" stroke-width="1.8" stroke-linecap="round"/></svg>',
+  cursor:
+    '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><polygon points="12 2 21 7 21 17 12 22 3 17 3 7"/><path d="M12 22V12M21 7l-9 5-9-5"/></svg>'
+}
+
 const EFFORT_LABELS: Array<{ key: EffortLevel; short: string }> = [
   { key: 'low', short: 'Low' },
   { key: 'medium', short: 'Med' },
@@ -51,11 +68,11 @@ const EFFORT_LABELS: Array<{ key: EffortLevel; short: string }> = [
 const DEFAULT_AGENTS: CliAgentInfo[] = [
   { id: 'claude', label: 'Claude Code', bin: 'claude', penAgent: 'claude', installed: true },
   { id: 'codex', label: 'OpenAI Codex', bin: 'codex', penAgent: 'codex', installed: true },
-  { id: 'agy', label: 'Antigravity (agy)', bin: 'agy', penAgent: 'agy', installed: true },
+  { id: 'agy', label: 'Antigravity', bin: 'agy', penAgent: 'agy', installed: true },
   { id: 'copilot', label: 'GitHub Copilot', bin: 'copilot', penAgent: 'copilot', installed: true },
   { id: 'gemini', label: 'Gemini CLI', bin: 'gemini', penAgent: 'google', installed: false },
   { id: 'opencode', label: 'OpenCode', bin: 'opencode', penAgent: 'openrouter', installed: false },
-  { id: 'cursor', label: 'Cursor Agent', bin: 'cursor', penAgent: 'cursor', installed: false }
+  { id: 'cursor', label: 'Cursor', bin: 'cursor', penAgent: 'cursor', installed: false }
 ]
 
 const AGENT_MODELS: Record<string, ModelOption[]> = {
@@ -109,7 +126,6 @@ function groupModels(models: ModelOption[]): GroupedModel[] {
   for (const m of models) {
     const effortMatch = m.id.match(/-(low|medium|high|xhigh)$/)
     const labelEffort = m.label.match(/\s*\((Low|Medium|High|XHigh)\)$/i)
-    // Only collapse into effort group if id has -low/-medium/-high/-xhigh and there are multiple or it's Gemini
     const canGroup = Boolean(effortMatch && labelEffort && !m.id.startsWith('gpt-oss'))
     const baseName = canGroup ? m.label.replace(/\s*\((Low|Medium|High|XHigh)\)$/i, '').trim() : m.label
     let g = groups.get(baseName)
@@ -148,22 +164,15 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
       <div class="chat-bar">
         <div class="chat-bar-left">
           <button class="icon-btn-sm" id="chat-attach-btn" title="Mention selected node (@selected)">+</button>
-          <div class="chat-pill-wrap">
-            <button class="chat-pill-btn" id="chat-agent-btn" title="Select Terminal CLI Agent">
-              <span class="agent-dot" id="chat-agent-dot"></span>
-              <span id="chat-agent-label"></span>
-              <span style="opacity:0.6;">⌄</span>
-            </button>
-            <div class="chat-popover" id="chat-agent-popover"></div>
-          </div>
         </div>
         <div class="chat-bar-right">
           <div class="chat-pill-wrap">
-            <button class="chat-pill-btn" id="chat-model-btn" title="Select Model">
-              <span id="chat-model-label"></span>
+            <button class="chat-pill-btn" id="chat-picker-btn" title="Select Agent & Model">
+              <span id="chat-picker-icon" style="display:inline-flex;align-items:center;"></span>
+              <span id="chat-picker-label"></span>
               <span style="opacity:0.6;">⌄</span>
             </button>
-            <div class="chat-popover right model-popover" id="chat-model-popover"></div>
+            <div class="chat-popover right agent-model-popover" id="chat-picker-popover"></div>
           </div>
           <span class="chat-spinner" id="chat-spinner"></span>
           <button class="chat-send-btn" id="chat-send" title="Send (Enter)">
@@ -176,13 +185,10 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
   options.mount.appendChild(dock)
 
   const chatInput = dock.querySelector('#chat-input') as HTMLTextAreaElement
-  const chatAgentBtn = dock.querySelector('#chat-agent-btn') as HTMLButtonElement
-  const chatAgentDot = dock.querySelector('#chat-agent-dot') as HTMLElement
-  const chatAgentLabel = dock.querySelector('#chat-agent-label') as HTMLElement
-  const chatAgentPopover = dock.querySelector('#chat-agent-popover') as HTMLElement
-  const chatModelBtn = dock.querySelector('#chat-model-btn') as HTMLButtonElement
-  const chatModelLabel = dock.querySelector('#chat-model-label') as HTMLElement
-  const chatModelPopover = dock.querySelector('#chat-model-popover') as HTMLElement
+  const chatPickerBtn = dock.querySelector('#chat-picker-btn') as HTMLButtonElement
+  const chatPickerIcon = dock.querySelector('#chat-picker-icon') as HTMLElement
+  const chatPickerLabel = dock.querySelector('#chat-picker-label') as HTMLElement
+  const chatPickerPopover = dock.querySelector('#chat-picker-popover') as HTMLElement
   const chatSend = dock.querySelector('#chat-send') as HTMLButtonElement
   const chatSpinner = dock.querySelector('#chat-spinner') as HTMLElement
   const chatStatus = dock.querySelector('#chat-status') as HTMLElement
@@ -195,23 +201,18 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
     return groups.find((g) => g.fallbackId === selectedModel || Object.values(g.efforts).includes(selectedModel)) ?? groups[0]
   }
 
-  const renderAgentButton = () => {
+  const renderPickerButton = () => {
     const agent = getActiveAgent()
-    chatAgentLabel.textContent = executionMode === 'terminal' ? `${agent.label} (Term)` : agent.label
-    chatAgentDot.classList.toggle('offline', !agent.installed)
-  }
-
-  const renderModelButton = () => {
     const group = getActiveGroup()
-    if (!group) {
-      chatModelLabel.textContent = selectedModel || 'default'
-      return
-    }
+    chatPickerIcon.innerHTML = AGENT_SVGS[agent.id] ?? ''
+    const modelText = group ? group.baseName : selectedModel || 'default'
     const effortShort = EFFORT_LABELS.find((e) => e.key === selectedEffort)?.short ?? 'Med'
-    const hasEfforts = Object.keys(group.efforts).length > 0
-    chatModelLabel.innerHTML = hasEfforts
-      ? `<span style="font-weight:500;">${group.baseName}</span> <span style="opacity:0.65;">${effortShort}</span>`
-      : `<span>${group.baseName}</span>`
+    const hasEfforts = group ? Object.keys(group.efforts).length > 0 : false
+    const modeTag = executionMode === 'terminal' ? ' (Term)' : ''
+    chatPickerLabel.innerHTML =
+      `<span style="font-weight:600;">${agent.label}${modeTag}</span>` +
+      `<span style="opacity:0.45;margin:0 4px;">·</span>` +
+      `<span style="opacity:0.8;">${modelText}${hasEfforts ? ` ${effortShort}` : ''}</span>`
   }
 
   const refreshModelsForAgent = async (agentId: string) => {
@@ -221,83 +222,72 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
         AGENT_MODELS[agentId] = res.models
         if (selectedAgentId === agentId && !res.models.some((m) => m.id === selectedModel)) {
           selectedModel = res.models[0].id
-          renderModelButton()
+          renderPickerButton()
           options.onStateChange?.()
         }
       }
     } catch {}
   }
 
-  const renderAgentPopover = () => {
-    chatAgentPopover.innerHTML = ''
-    const modeHead = document.createElement('div')
-    modeHead.className = 'popover-head'
-    modeHead.textContent = 'Run Mode'
-    chatAgentPopover.appendChild(modeHead)
+  const renderPickerPopover = () => {
+    chatPickerPopover.innerHTML = ''
+    chatPickerPopover.onclick = (e) => e.stopPropagation()
 
-    for (const [mode, label] of [['canvas', 'Canvas (Edit .pen)'], ['terminal', 'Handoff to Orca Terminal']] as const) {
-      const item = document.createElement('button')
-      item.className = 'popover-item' + (executionMode === mode ? ' active' : '')
-      item.innerHTML = `<span>${label}</span><span>${executionMode === mode ? '✓' : ''}</span>`
-      item.onclick = (e) => {
-        e.stopPropagation()
-        executionMode = mode
-        renderAgentButton()
-        renderAgentPopover()
-        options.onStateChange?.()
-      }
-      chatAgentPopover.appendChild(item)
-    }
-
-    const head = document.createElement('div')
-    head.className = 'popover-head'
-    head.style.marginTop = '4px'
-    head.textContent = 'Terminal CLI Agents'
-    chatAgentPopover.appendChild(head)
-
+    // Left vertical agent icon rail
+    const rail = document.createElement('div')
+    rail.className = 'agent-rail'
     for (const agent of cliAgents) {
-      const item = document.createElement('button')
-      item.className = 'popover-item' + (agent.id === selectedAgentId ? ' active' : '') + (!agent.installed ? ' disabled' : '')
-      item.innerHTML = `
-        <span style="display:inline-flex;align-items:center;gap:7px;">
-          <span class="agent-dot ${agent.installed ? '' : 'offline'}"></span>
-          <span>${agent.label}</span>
-        </span>
-        <span style="font-size:10.5px;opacity:0.6;">${agent.installed ? agent.bin : 'missing'}</span>
-      `
-      item.onclick = async (e) => {
-        e.stopPropagation()
+      const btn = document.createElement('button')
+      btn.className =
+        'agent-rail-btn' + (agent.id === selectedAgentId ? ' active' : '') + (!agent.installed ? ' missing' : '')
+      btn.dataset.tip = `${agent.label}${agent.installed ? '' : ' (missing)'}`
+      btn.innerHTML = AGENT_SVGS[agent.id] ?? agent.bin.slice(0, 2)
+      btn.onclick = async () => {
         selectedAgentId = agent.id
         const models = AGENT_MODELS[agent.id] ?? []
         selectedModel = models[0]?.id ?? ''
-        renderAgentButton()
-        renderModelButton()
-        chatAgentPopover.classList.remove('open')
+        renderPickerButton()
+        renderPickerPopover()
         options.onStateChange?.()
         await refreshModelsForAgent(agent.id)
       }
-      chatAgentPopover.appendChild(item)
+      rail.appendChild(btn)
     }
-  }
+    chatPickerPopover.appendChild(rail)
 
-  const renderModelPopover = () => {
-    chatModelPopover.innerHTML = ''
-    chatModelPopover.onclick = (e) => e.stopPropagation()
+    // Right column: Agent title + mode toggle, search, model list, effort bar
+    const rightCol = document.createElement('div')
+    rightCol.className = 'agent-right-col'
 
-    // Search row
+    const activeAgent = getActiveAgent()
+    const colHead = document.createElement('div')
+    colHead.className = 'agent-col-header'
+    colHead.innerHTML = `<span>${activeAgent.label}</span>`
+    const modeChip = document.createElement('button')
+    modeChip.className = 'mode-chip'
+    modeChip.textContent = executionMode === 'terminal' ? 'Terminal' : 'Canvas'
+    modeChip.title = 'Switch between Canvas (.pen) and Orca Terminal handoff'
+    modeChip.onclick = () => {
+      executionMode = executionMode === 'canvas' ? 'terminal' : 'canvas'
+      renderPickerButton()
+      renderPickerPopover()
+      options.onStateChange?.()
+    }
+    colHead.appendChild(modeChip)
+    rightCol.appendChild(colHead)
+
     const searchRow = document.createElement('div')
     searchRow.className = 'model-search-row'
-    searchRow.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>`
+    searchRow.innerHTML = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>`
     const searchInput = document.createElement('input')
     searchInput.className = 'model-search-input'
     searchInput.placeholder = 'Search models...'
     searchRow.appendChild(searchInput)
-    chatModelPopover.appendChild(searchRow)
+    rightCol.appendChild(searchRow)
 
-    // Model list
     const listEl = document.createElement('div')
     listEl.className = 'model-list'
-    chatModelPopover.appendChild(listEl)
+    rightCol.appendChild(listEl)
 
     const allGroups = groupModels(AGENT_MODELS[selectedAgentId] ?? [])
     const renderItems = (query: string) => {
@@ -316,8 +306,8 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
         btn.innerHTML = `<span>${g.baseName}</span><span>${isActive ? '✓' : ''}</span>`
         btn.onclick = () => {
           selectedModel = g.efforts[selectedEffort] ?? Object.values(g.efforts)[0] ?? g.fallbackId
-          renderModelButton()
-          chatModelPopover.classList.remove('open')
+          renderPickerButton()
+          chatPickerPopover.classList.remove('open')
           options.onStateChange?.()
         }
         listEl.appendChild(btn)
@@ -327,7 +317,6 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
     searchInput.addEventListener('input', () => renderItems(searchInput.value))
     renderItems('')
 
-    // Effort bar
     const effortBar = document.createElement('div')
     effortBar.className = 'model-effort-bar'
     effortBar.innerHTML = `<span>Effort</span>`
@@ -343,15 +332,16 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
         if (g?.efforts[key]) {
           selectedModel = g.efforts[key]!
         }
-        renderModelButton()
-        renderModelPopover()
+        renderPickerButton()
+        renderPickerPopover()
         options.onStateChange?.()
       }
       pills.appendChild(btn)
     }
     effortBar.appendChild(pills)
-    chatModelPopover.appendChild(effortBar)
+    rightCol.appendChild(effortBar)
 
+    chatPickerPopover.appendChild(rightCol)
     requestAnimationFrame(() => searchInput.focus())
   }
 
@@ -366,24 +356,15 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
     updateChatSendState()
   })
 
-  chatAgentBtn.addEventListener('click', (e) => {
+  chatPickerBtn.addEventListener('click', (e) => {
     e.stopPropagation()
-    chatModelPopover.classList.remove('open')
-    renderAgentPopover()
-    chatAgentPopover.classList.toggle('open')
-  })
-
-  chatModelBtn.addEventListener('click', (e) => {
-    e.stopPropagation()
-    chatAgentPopover.classList.remove('open')
-    const willOpen = !chatModelPopover.classList.contains('open')
-    if (willOpen) renderModelPopover()
-    chatModelPopover.classList.toggle('open', willOpen)
+    const willOpen = !chatPickerPopover.classList.contains('open')
+    if (willOpen) renderPickerPopover()
+    chatPickerPopover.classList.toggle('open', willOpen)
   })
 
   window.addEventListener('click', () => {
-    chatAgentPopover.classList.remove('open')
-    chatModelPopover.classList.remove('open')
+    chatPickerPopover.classList.remove('open')
   })
 
   dock.querySelector('#chat-attach-btn')!.addEventListener('click', () => {
@@ -475,14 +456,13 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
     }
   })
 
-  renderAgentButton()
-  renderModelButton()
+  renderPickerButton()
   void (async () => {
     try {
       const res = (await orca.plugin.request('pen.listAgents')) as { agents?: CliAgentInfo[] }
       if (res?.agents?.length) {
         cliAgents = res.agents
-        renderAgentButton()
+        renderPickerButton()
       }
     } catch {}
     await refreshModelsForAgent(selectedAgentId)
