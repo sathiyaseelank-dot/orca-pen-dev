@@ -2,7 +2,8 @@
   "manifestVersion": 2,
   "id": "pen-dev-editor",
   "name": "pen.dev",
-  "version": "0.1.0",
+  "version": "0.1.3",
+  "license": "MIT",
   "description": "Visual canvas viewer and editor for .pen design files in Orca IDE.",
   "icon": "images/icon.png",
   "engines": {
