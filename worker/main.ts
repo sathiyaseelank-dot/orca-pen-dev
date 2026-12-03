@@ -226,6 +226,7 @@ function buildPenDesignPrompt(filePath: string, userPrompt: string): string {
     '- Width/height can be pixel numbers, "fill_container", or "fit_content".',
     '- Text nodes MUST set "fill" (hex color) to be visible, plus "content", "fontFamily": "Inter", "fontSize", "fontWeight", and "textGrowth": "auto" | "fixed-width".',
     '- Icon nodes use "library": "lucide", "icon": "arrow-right"|"mail"|"lock"|"eye"|"check"|"search"|"user"|"star"|"menu", "width": 16, "height": 16, "fill": "#...".',
+    '- Images & Graphics: Plugin frames have no network access (external URLs like unsplash.com are blocked by CSP). For visual styling and imagery, use rich CSS gradients (linear-gradient, mesh), decorative shapes/frames, Lucide icons, or inline SVG data URIs ("data:image/svg+xml,...") rather than external http/https URLs.',
     '- Top-level screen frames should be placed at x/y (e.g. x: 0, y: 0, width: 1440, height: 900 for web or width: 390, height: 844 for mobile).',
     '',
     `Design request: ${userPrompt}`
@@ -320,9 +321,16 @@ export default function activate(orca: OrcaWorkerApi) {
     buildPrompt: buildPenDesignPrompt
   })
   orca.panels.handle('pen.chatState', async (raw) => chat.state((raw as { docKey: string }).docKey))
+  orca.panels.handle('pen.chatUploadChunk', async (raw) =>
+    chat.uploadChunk(raw as { uploadId: string; index: number; total: number; chunk: string })
+  )
   orca.panels.handle('pen.chatSend', async (raw) => chat.send(raw as Parameters<typeof chat.send>[0]))
   orca.panels.handle('pen.chatCancel', async (raw) => chat.cancel((raw as { docKey: string }).docKey))
   orca.panels.handle('pen.chatClear', async (raw) => chat.clear((raw as { docKey: string }).docKey))
+  orca.panels.handle('pen.chatPermission', async (raw) => {
+    const p = raw as { turnId: string; itemId: string; decision: 'allow_once' | 'reject_once' }
+    return chat.resolvePermission(p.turnId, p.itemId, p.decision)
+  })
   orca.panels.handle('pen.chatAckDoc', async (raw) => {
     const r = raw as { docKey: string; turnId: string }
     return chat.ackDoc(r.docKey, r.turnId)

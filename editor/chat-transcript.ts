@@ -4,8 +4,16 @@
 
 export type ChatItem =
   | { type: 'text'; id: string; text: string }
-  | { type: 'thought'; id: string; text: string }
+  | { type: 'thought'; id: string; text: string; durationMs?: number }
   | { type: 'tool'; id: string; kind: string; title: string; status: 'running' | 'completed' | 'failed'; detail?: string }
+  | {
+      type: 'permission'
+      id: string
+      tool: string
+      title?: string
+      detail?: string
+      status: 'pending' | 'allowed' | 'rejected'
+    }
 
 export interface ChatTurn {
   id: string
@@ -24,6 +32,7 @@ export interface TranscriptUi {
   openTurns: Set<string>
   openGroups: Set<string>
   openThoughts: Set<string>
+  onPermissionDecision?: (turnId: string, itemId: string, decision: 'allow_once' | 'reject_once') => void
 }
 
 const svg = (body: string, size = 14) =>
@@ -224,8 +233,9 @@ function renderDetails(turn: ChatTurn, ui: TranscriptUi, rerender: () => void): 
     if (item.type === 'thought') {
       const key = `${turn.id}:${item.id}`
       const open = ui.openThoughts.has(key)
+      const label = item.durationMs !== undefined ? `Thought for ${formatDuration(item.durationMs)}` : 'Thought'
       const head = el('button', `oc-row oc-thought${open ? ' open' : ''}`)
-      head.innerHTML = `<span class="oc-ico">${ICONS.brain}</span><span>Thought</span><span class="oc-chev">${ICONS.chevron}</span>`
+      head.innerHTML = `<span class="oc-ico">${ICONS.brain}</span><span>${label}</span><span class="oc-chev">${ICONS.chevron}</span>`
       head.onclick = () => {
         if (open) ui.openThoughts.delete(key)
         else ui.openThoughts.add(key)
@@ -233,6 +243,30 @@ function renderDetails(turn: ChatTurn, ui: TranscriptUi, rerender: () => void): 
       }
       box.appendChild(head)
       if (open) box.appendChild(el('div', 'oc-thought-body oc-md', renderMarkdown(item.text)))
+    } else if (item.type === 'permission') {
+      const card = el('div', `oc-perm-card ${item.status}`)
+      const title = escapeHtml(item.title || `Allow ${item.tool}?`)
+      const detail = item.detail ? `<div class="oc-perm-detail">${escapeHtml(item.detail)}</div>` : ''
+      if (item.status === 'pending') {
+        card.innerHTML = `
+          <div class="oc-perm-head">${title}</div>
+          ${detail}
+          <div class="oc-perm-actions">
+            <button class="oc-perm-btn allow" data-decision="allow_once">Allow Once</button>
+            <button class="oc-perm-btn reject" data-decision="reject_once">Reject</button>
+          </div>
+        `
+        card.querySelectorAll('.oc-perm-btn').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const decision = (btn as HTMLElement).dataset.decision as 'allow_once' | 'reject_once'
+            ui.onPermissionDecision?.(turn.id, item.id, decision)
+          })
+        })
+      } else {
+        const badge = item.status === 'allowed' ? 'Allowed' : 'Rejected'
+        card.innerHTML = `<div class="oc-perm-head">${title} <span class="oc-perm-badge">${badge}</span></div>${detail}`
+      }
+      box.appendChild(card)
     }
   }
   flush()

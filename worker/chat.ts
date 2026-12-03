@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url'
 
 export type ChatItem =
   | { type: 'text'; id: string; text: string }
-  | { type: 'thought'; id: string; text: string }
+  | { type: 'thought'; id: string; text: string; durationMs?: number }
   | {
       type: 'tool'
       id: string
@@ -22,6 +22,14 @@ export type ChatItem =
       title: string
       status: 'running' | 'completed' | 'failed'
       detail?: string
+    }
+  | {
+      type: 'permission'
+      id: string
+      tool: string
+      title?: string
+      detail?: string
+      status: 'pending' | 'allowed' | 'rejected'
     }
 
 export interface ChatTurn {
@@ -261,12 +269,24 @@ export function createChatManager(deps: ChatDeps) {
     }
   }
 
+  const thoughtStarts = new Map<string, number>()
+  const permissionResolvers = new Map<string, (decision: 'allow_once' | 'reject_once') => void>()
+
   const appendText = (turn: ChatTurn, type: 'text' | 'thought', key: string, text: string) => {
     const last = turn.items[turn.items.length - 1]
     if (last && last.type === type && last.id === key) {
       last.text = (last.text + text).slice(-MAX_TEXT)
+      if (last.type === 'thought') {
+        const start = thoughtStarts.get(`${turn.id}:${key}`) ?? Date.now()
+        last.durationMs = Date.now() - start
+      }
     } else {
-      turn.items.push({ type, id: key, text })
+      if (type === 'thought') {
+        thoughtStarts.set(`${turn.id}:${key}`, Date.now())
+        turn.items.push({ type, id: key, text, durationMs: 0 })
+      } else {
+        turn.items.push({ type, id: key, text })
+      }
     }
     turn.activity = type === 'thought' ? 'Thinking' : 'Writing'
   }
@@ -586,18 +606,46 @@ export function createChatManager(deps: ChatDeps) {
       })
     })
 
+  const uploadChunks = new Map<string, string[]>()
+
+  const uploadChunk = (raw: { uploadId: string; index: number; total: number; chunk: string }) => {
+    let list = uploadChunks.get(raw.uploadId)
+    if (!list) {
+      list = new Array(raw.total).fill('')
+      uploadChunks.set(raw.uploadId, list)
+    }
+    list[raw.index] = raw.chunk
+    return { ok: true }
+  }
+
   // ------------------------------------------------------------ public API
 
   return {
     async state(docKey: string) {
       const chat = await load(docKey)
-      return { turns: chat.turns }
+      return { turns: JSON.parse(JSON.stringify(chat.turns)) }
     },
 
-    async send(input: { docKey: string; prompt: string; agentId: string; model: string; documentJson: string }) {
+    uploadChunk,
+
+    async send(input: {
+      docKey: string
+      prompt: string
+      agentId: string
+      model: string
+      documentJson?: string
+      uploadId?: string
+    }) {
       const { docKey } = input
       const chat = await load(docKey)
       if (chat.turns.some((t) => t.status === 'running')) return { ok: false, error: 'A turn is already running' }
+
+      let docJson = input.documentJson
+      if (input.uploadId) {
+        const parts = uploadChunks.get(input.uploadId)
+        uploadChunks.delete(input.uploadId)
+        if (parts) docJson = parts.join('')
+      }
 
       const turn: ChatTurn = {
         id: newId('turn'),
@@ -616,7 +664,7 @@ export function createChatManager(deps: ChatDeps) {
       void (async () => {
         const dir = workDir(docKey)
         const filePath = join(dir, 'design.pen')
-        const initial = input.documentJson || '{"version":"2.25","children":[]}'
+        const initial = docJson || '{"version":"2.25","children":[]}'
         let fileToken: string | undefined
         try {
           fileToken = (JSON.parse(initial) as { fileToken?: string }).fileToken
@@ -669,6 +717,16 @@ export function createChatManager(deps: ChatDeps) {
       acpByDoc.get(docKey)?.client.kill()
       acpByDoc.delete(docKey)
       save(docKey)
+      return { ok: true }
+    },
+
+    resolvePermission(turnId: string, itemId: string, decision: 'allow_once' | 'reject_once') {
+      const key = `${turnId}:${itemId}`
+      const resolver = permissionResolvers.get(key)
+      if (resolver) {
+        permissionResolvers.delete(key)
+        resolver(decision)
+      }
       return { ok: true }
     }
   }

@@ -7,28 +7,17 @@ import {
   type PenNode
 } from './pen-model'
 import { renderTranscript, statusText, type ChatTurn, type TranscriptUi } from './chat-transcript'
+import { createSlashMenu, type SlashCommand } from './chat-slash'
+import { createChatPicker } from './chat-picker'
+import {
+  AGENT_MODELS,
+  DEFAULT_AGENTS,
+  type CliAgentInfo,
+  type EffortLevel,
+  type ModelOption
+} from './chat-models'
 
-export interface CliAgentInfo {
-  id: string
-  label: string
-  bin: string
-  penAgent: string
-  installed: boolean
-  path?: string | null
-}
-
-export interface ModelOption {
-  id: string
-  label: string
-}
-
-export type EffortLevel = 'low' | 'medium' | 'high' | 'xhigh'
-
-interface GroupedModel {
-  baseName: string
-  efforts: Partial<Record<EffortLevel, string>>
-  fallbackId: string
-}
+export type { CliAgentInfo, EffortLevel, ModelOption }
 
 export interface ChatBoxOptions {
   mount: HTMLElement
@@ -52,80 +41,6 @@ export interface ChatBoxHandle {
   syncSession: () => void
 }
 
-const AGENT_SVGS: Record<string, string> = {
-  claude:
-    '<svg width="16" height="16" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path fill="#D97757" fill-rule="nonzero" d="M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z"/></svg>',
-  codex:
-    '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" xmlns="http://www.w3.org/2000/svg"><path d="M9.205 8.658v-2.26c0-.19.072-.333.238-.428l4.543-2.616c.619-.357 1.356-.523 2.117-.523 2.854 0 4.662 2.212 4.662 4.566 0 .167 0 .357-.024.547l-4.71-2.759a.797.797 0 00-.856 0l-5.97 3.473zm10.609 8.8V12.06c0-.333-.143-.57-.429-.737l-5.97-3.473 1.95-1.118a.433.433 0 01.476 0l4.543 2.617c1.309.76 2.189 2.378 2.189 3.948 0 1.808-1.07 3.473-2.76 4.163zM7.802 12.703l-1.95-1.142c-.167-.095-.239-.238-.239-.428V5.899c0-2.545 1.95-4.472 4.591-4.472 1 0 1.927.333 2.712.928L8.23 5.067c-.285.166-.428.404-.428.737v6.898zM12 15.128l-2.795-1.57v-3.33L12 8.658l2.795 1.57v3.33L12 15.128zm1.796 7.23c-1 0-1.927-.332-2.712-.927l4.686-2.712c.285-.166.428-.404.428-.737v-6.898l1.974 1.142c.167.095.238.238.238.428v5.233c0 2.545-1.974 4.472-4.614 4.472zm-5.637-5.303l-4.544-2.617c-1.308-.761-2.188-2.378-2.188-3.948A4.482 4.482 0 014.21 6.327v5.423c0 .333.143.571.428.738l5.947 3.449-1.95 1.118a.432.432 0 01-.476 0zm-.262 3.9c-2.688 0-4.662-2.021-4.662-4.519 0-.19.024-.38.047-.57l4.686 2.71c.286.167.571.167.856 0l5.97-3.448v2.26c0 .19-.07.333-.237.428l-4.543 2.616c-.619.357-1.356.523-2.117.523zm5.899 2.83a5.947 5.947 0 005.827-4.756C22.287 18.339 24 15.84 24 13.296c0-1.665-.713-3.282-1.998-4.448.119-.5.19-.999.19-1.498 0-3.401-2.759-5.947-5.946-5.947-.642 0-1.26.095-1.88.31A5.962 5.962 0 0010.205 0a5.947 5.947 0 00-5.827 4.757C1.713 5.447 0 7.945 0 10.49c0 1.666.713 3.283 1.998 4.448-.119.5-.19 1-.19 1.499 0 3.401 2.759 5.946 5.946 5.946.642 0 1.26-.095 1.88-.309a5.96 5.96 0 004.162 1.713z"/></svg>',
-  agy:
-    '<img src="data:image/svg+xml,%3Csvg%20width%3D%2216%22%20height%3D%2216%22%20viewBox%3D%220%200%20136%20136%22%20fill%3D%22none%22%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%3E%3Cg%20transform%3D%22translate(12%2010)%22%3E%3Cpath%20d%3D%22M89.6992%2093.695C94.3659%2097.195%20101.366%2094.8617%2094.9492%2088.445C75.6992%2069.7783%2079.7825%2018.445%2055.8659%2018.445C31.9492%2018.445%2036.0325%2069.7783%2016.7825%2088.445C9.78251%2095.445%2017.3658%2097.195%2022.0325%2093.695C40.1159%2081.445%2038.9492%2059.8617%2055.8659%2059.8617C72.7825%2059.8617%2071.6159%2081.445%2089.6992%2093.695Z%22%20fill%3D%22%233186FF%22%2F%3E%3Cmask%20id%3D%22ag_fav_m%22%20style%3D%22mask-type%3Aalpha%22%20maskUnits%3D%22userSpaceOnUse%22%20x%3D%2213%22%20y%3D%2218%22%20width%3D%2285%22%20height%3D%2278%22%3E%3Cpath%20d%3D%22M89.6992%2093.695C94.3659%2097.195%20101.366%2094.8617%2094.9492%2088.445C75.6992%2069.7783%2079.7825%2018.445%2055.8659%2018.445C31.9492%2018.445%2036.0325%2069.7783%2016.7825%2088.445C9.78251%2095.445%2017.3658%2097.195%2022.0325%2093.695C40.1159%2081.445%2038.9492%2059.8617%2055.8659%2059.8617C72.7825%2059.8617%2071.6159%2081.445%2089.6992%2093.695Z%22%20fill%3D%22black%22%2F%3E%3C%2Fmask%3E%3Cg%20mask%3D%22url(%23ag_fav_m)%22%3E%3Cg%20filter%3D%22url(%23ag_fav_f0)%22%3E%3Cellipse%20cx%3D%2222.7873%22%20cy%3D%2226.8098%22%20rx%3D%2222.7873%22%20ry%3D%2226.8098%22%20transform%3D%22matrix(-0.112784%200.99362%20-0.99362%20-0.112781%2066.2473%20-15.5344)%22%20fill%3D%22%23FFE432%22%2F%3E%3C%2Fg%3E%3Cg%20filter%3D%22url(%23ag_fav_f1)%22%3E%3Cellipse%20cx%3D%2296.491%22%20cy%3D%2235.1231%22%20rx%3D%2229.5007%22%20ry%3D%2230.1492%22%20transform%3D%22rotate(76.9243%2096.491%2035.1231)%22%20fill%3D%22%23FC413D%22%2F%3E%3C%2Fg%3E%3Cg%20filter%3D%22url(%23ag_fav_f2)%22%3E%3Cellipse%20cx%3D%229.02988%22%20cy%3D%2241.6647%22%20rx%3D%2230.832%22%20ry%3D%2239.9417%22%20transform%3D%22rotate(74.1257%209.02988%2041.6647)%22%20fill%3D%22%2300B95C%22%2F%3E%3C%2Fg%3E%3Cg%20filter%3D%22url(%23ag_fav_f3)%22%3E%3Cellipse%20cx%3D%2211.2212%22%20cy%3D%2242.8915%22%20rx%3D%2230.22%22%20ry%3D%2233.2695%22%20transform%3D%22rotate(45.6065%2011.2212%2042.8915)%22%20fill%3D%22%2300B95C%22%2F%3E%3C%2Fg%3E%3Cg%20filter%3D%22url(%23ag_fav_f4)%22%3E%3Cellipse%20cx%3D%2275.7546%22%20cy%3D%22104.822%22%20rx%3D%2229.0177%22%20ry%3D%2227.943%22%20transform%3D%22rotate(76.9243%2075.7546%20104.822)%22%20fill%3D%22%233186FF%22%2F%3E%3C%2Fg%3E%3Cg%20filter%3D%22url(%23ag_fav_f5)%22%3E%3Cellipse%20cx%3D%2233.5661%22%20cy%3D%2235.4043%22%20rx%3D%2233.5661%22%20ry%3D%2235.4043%22%20transform%3D%22matrix(-0.409539%200.912293%20-0.912294%20-0.409537%20101.25%20-15.1674)%22%20fill%3D%22%23FBBC04%22%2F%3E%3C%2Fg%3E%3Cg%20filter%3D%22url(%23ag_fav_f6)%22%3E%3Cpath%20d%3D%22M2.56802%20149.695C-15.8116%20142.48%2015.5987%2083.1163%2023.4093%2063.2203C31.22%2043.3244%2052.4514%2033.0447%2070.831%2040.26C89.2107%2047.4753%20110.996%2087.2162%20103.185%20107.112C95.3742%20127.008%2020.9477%20156.91%202.56802%20149.695Z%22%20fill%3D%22%233186FF%22%2F%3E%3C%2Fg%3E%3Cg%20filter%3D%22url(%23ag_fav_f7)%22%3E%3Cpath%20d%3D%22M113.934%2075.8079C109.013%2081.5509%2096.1782%2081.3676%2088.8819%2077.5236C80.5269%2073.1217%2079.6443%2064.1135%2084.5651%2058.3705C89.4859%2052.6275%2099.5142%2042.5435%20107.186%2049.1165C114.858%2055.6896%20118.855%2070.0649%20113.934%2075.8079Z%22%20fill%3D%22%23FC413D%22%2F%3E%3C%2Fg%3E%3C%2Fg%3E%3C%2Fg%3E%3Cdefs%3E%3Cfilter%20id%3D%22ag_fav_f0%22%20x%3D%22-41.1583%22%20y%3D%22-43.1646%22%20width%3D%2295.4413%22%20height%3D%2288.0191%22%20filterUnits%3D%22userSpaceOnUse%22%20color-interpolation-filters%3D%22sRGB%22%3E%3CfeFlood%20flood-opacity%3D%220%22%20result%3D%22BackgroundImageFix%22%2F%3E%3CfeBlend%20mode%3D%22normal%22%20in%3D%22SourceGraphic%22%20in2%3D%22BackgroundImageFix%22%20result%3D%22shape%22%2F%3E%3CfeGaussianBlur%20stdDeviation%3D%2210.5%22%20result%3D%22effect1_foregroundBlur%22%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%22ag_fav_f1%22%20x%3D%2222.2756%22%20y%3D%22-37.3385%22%20width%3D%22146.517%22%20height%3D%22145.69%22%20filterUnits%3D%22userSpaceOnUse%22%20color-interpolation-filters%3D%22sRGB%22%3E%3CfeFlood%20flood-opacity%3D%220%22%20result%3D%22BackgroundImageFix%22%2F%3E%3CfeBlend%20mode%3D%22normal%22%20in%3D%22SourceGraphic%22%20in2%3D%22BackgroundImageFix%22%20result%3D%22shape%22%2F%3E%3CfeGaussianBlur%20stdDeviation%3D%2221.5%22%20result%3D%22effect1_foregroundBlur%22%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%22ag_fav_f2%22%20x%3D%22-65.5056%22%20y%3D%22-24.2877%22%20width%3D%22156.989%22%20height%3D%22143.658%22%20filterUnits%3D%22userSpaceOnUse%22%20color-interpolation-filters%3D%22sRGB%22%3E%3CfeFlood%20flood-opacity%3D%220%22%20result%3D%22BackgroundImageFix%22%2F%3E%3CfeBlend%20mode%3D%22normal%22%20in%3D%22SourceGraphic%22%20in2%3D%22BackgroundImageFix%22%20result%3D%22shape%22%2F%3E%3CfeGaussianBlur%20stdDeviation%3D%2219.5%22%20result%3D%22effect1_foregroundBlur%22%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%22ag_fav_f3%22%20x%3D%22-59.8981%22%20y%3D%22-28.0132%22%20width%3D%22151.148%22%20height%3D%22151.028%22%20filterUnits%3D%22userSpaceOnUse%22%20color-interpolation-filters%3D%22sRGB%22%3E%3CfeFlood%20flood-opacity%3D%220%22%20result%3D%22BackgroundImageFix%22%2F%3E%3CfeBlend%20mode%3D%22normal%22%20in%3D%22SourceGraphic%22%20in2%3D%22BackgroundImageFix%22%20result%3D%22shape%22%2F%3E%3CfeGaussianBlur%20stdDeviation%3D%2222%22%20result%3D%22effect1_foregroundBlur%22%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%22ag_fav_f4%22%20x%3D%2216.6956%22%20y%3D%2242.7351%22%20width%3D%22120.068%22%20height%3D%22121.849%22%20filterUnits%3D%22userSpaceOnUse%22%20color-interpolation-filters%3D%22sRGB%22%3E%3CfeFlood%20flood-opacity%3D%220%22%20result%3D%22BackgroundImageFix%22%2F%3E%3CfeBlend%20mode%3D%22normal%22%20in%3D%22SourceGraphic%22%20in2%3D%22BackgroundImageFix%22%20result%3D%22shape%22%2F%3E%3CfeGaussianBlur%20stdDeviation%3D%2216%22%20result%3D%22effect1_foregroundBlur%22%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%22ag_fav_f5%22%20x%3D%22-17.2799%22%20y%3D%22-65.4301%22%20width%3D%22146.53%22%20height%3D%22145.657%22%20filterUnits%3D%22userSpaceOnUse%22%20color-interpolation-filters%3D%22sRGB%22%3E%3CfeFlood%20flood-opacity%3D%220%22%20result%3D%22BackgroundImageFix%22%2F%3E%3CfeBlend%20mode%3D%22normal%22%20in%3D%22SourceGraphic%22%20in2%3D%22BackgroundImageFix%22%20result%3D%22shape%22%2F%3E%3CfeGaussianBlur%20stdDeviation%3D%2219%22%20result%3D%22effect1_foregroundBlur%22%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%22ag_fav_f6%22%20x%3D%22-27.0811%22%20y%3D%2212.5675%22%20width%3D%22156.915%22%20height%3D%22163.949%22%20filterUnits%3D%22userSpaceOnUse%22%20color-interpolation-filters%3D%22sRGB%22%3E%3CfeFlood%20flood-opacity%3D%220%22%20result%3D%22BackgroundImageFix%22%2F%3E%3CfeBlend%20mode%3D%22normal%22%20in%3D%22SourceGraphic%22%20in2%3D%22BackgroundImageFix%22%20result%3D%22shape%22%2F%3E%3CfeGaussianBlur%20stdDeviation%3D%2212.5%22%20result%3D%22effect1_foregroundBlur%22%2F%3E%3C%2Ffilter%3E%3Cfilter%20id%3D%22ag_fav_f7%22%20x%3D%2266.2249%22%20y%3D%2232.1605%22%20width%3D%2265.1711%22%20height%3D%2263.1642%22%20filterUnits%3D%22userSpaceOnUse%22%20color-interpolation-filters%3D%22sRGB%22%3E%3CfeFlood%20flood-opacity%3D%220%22%20result%3D%22BackgroundImageFix%22%2F%3E%3CfeBlend%20mode%3D%22normal%22%20in%3D%22SourceGraphic%22%20in2%3D%22BackgroundImageFix%22%20result%3D%22shape%22%2F%3E%3CfeGaussianBlur%20stdDeviation%3D%227.5%22%20result%3D%22effect1_foregroundBlur%22%2F%3E%3C%2Ffilter%3E%3C%2Fdefs%3E%3C%2Fsvg%3E" width="16" height="16" style="display:block;flex-shrink:0;" alt="" />',
-  copilot:
-    '<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" xmlns="http://www.w3.org/2000/svg"><path d="M7.998 15.035c-4.562 0-7.873-2.914-7.998-3.749V9.338c.085-.628.677-1.686 1.588-2.065.013-.07.024-.143.036-.218.029-.183.06-.384.126-.612-.201-.508-.254-1.084-.254-1.656 0-.87.128-1.769.693-2.484.579-.733 1.494-1.124 2.724-1.261 1.206-.134 2.262.034 2.944.765.05.053.096.108.139.165.044-.057.094-.112.143-.165.682-.731 1.738-.899 2.944-.765 1.23.137 2.145.528 2.724 1.261.566.715.693 1.614.693 2.484 0 .572-.053 1.148-.254 1.656.066.228.098.429.126.612.012.076.024.148.037.218.924.385 1.522 1.471 1.591 2.095v1.872c0 .766-3.351 3.795-8.002 3.795Zm0-1.485c2.28 0 4.584-1.11 5.002-1.433V7.862l-.023-.116c-.49.21-1.075.291-1.727.291-1.146 0-2.059-.327-2.71-.991A3.222 3.222 0 0 1 8 6.303a3.24 3.24 0 0 1-.544.743c-.65.664-1.563.991-2.71.991-.652 0-1.236-.081-1.727-.291l-.023.116v4.255c.419.323 2.722 1.433 5.002 1.433ZM6.762 2.83c-.193-.206-.637-.413-1.682-.297-1.019.113-1.479.404-1.713.7-.247.312-.369.789-.369 1.554 0 .793.129 1.171.308 1.371.162.181.519.379 1.442.379.853 0 1.339-.235 1.638-.54.315-.322.527-.827.617-1.553.117-.935-.037-1.395-.241-1.614Zm4.155-.297c-1.044-.116-1.488.091-1.681.297-.204.219-.359.679-.242 1.614.091.726.303 1.231.618 1.553.299.305.784.54 1.638.54.922 0 1.28-.198 1.442-.379.179-.2.308-.578.308-1.371 0-.765-.123-1.242-.37-1.554-.233-.296-.693-.587-1.713-.7Z"/><path d="M6.25 9.037a.75.75 0 0 1 .75.75v1.501a.75.75 0 0 1-1.5 0V9.787a.75.75 0 0 1 .75-.75Zm4.25.75v1.501a.75.75 0 0 1-1.5 0V9.787a.75.75 0 0 1 1.5 0Z"/></svg>',
-  gemini:
-    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M12 2c1.2 5.2 4.8 8.8 10 10-5.2 1.2-8.8 4.8-10 10-1.2-5.2-4.8-8.8-10-10 5.2-1.2 8.8-4.8 10-10Z" fill="#4F46E5"/></svg>',
-  opencode:
-    '<svg width="16" height="16" viewBox="0 0 512 512" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M320 224V352H192V224H320Z" fill="currentColor" fill-opacity="0.28"/><path fill-rule="evenodd" clip-rule="evenodd" d="M384 416H128V96H384V416ZM320 160H192V352H320V160Z" fill="currentColor"/></svg>',
-  kilo:
-    '<svg width="16" height="16" viewBox="0 0 512 512" fill="none" xmlns="http://www.w3.org/2000/svg" style="border-radius:3px;"><path d="M512 0H0V512H512V0Z" fill="black"/><path d="M322 377H377V421H307.857L278 391.143V322H322V377ZM421 307.857L391.143 278H322V322L377 322V377H421V307.857ZM234 278H190V322H234V278ZM91 391.143L120.857 421H234V377H135V278H91V391.143ZM371.172 189.999V120.856L341.315 90.9995H278V135H327.172V189.999H278V233.999H421V189.999H371.172ZM135 91H91V233.999H135V184.5H190V233.999H234V184.5L190 140.5H135V91ZM234 91H190V140.5H234V91Z" fill="#FAF74F"/></svg>',
-  cursor:
-    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><polygon points="12 2 21 7 21 17 12 22 3 17 3 7"/><path d="M12 22V12M21 7l-9 5-9-5"/></svg>'
-}
-
-const EFFORT_LABELS: Array<{ key: EffortLevel; short: string }> = [
-  { key: 'low', short: 'Low' },
-  { key: 'medium', short: 'Med' },
-  { key: 'high', short: 'High' },
-  { key: 'xhigh', short: 'XHigh' }
-]
-
-const DEFAULT_AGENTS: CliAgentInfo[] = [
-  { id: 'claude', label: 'Claude Code', bin: 'claude', penAgent: 'claude', installed: true },
-  { id: 'codex', label: 'OpenAI Codex', bin: 'codex', penAgent: 'codex', installed: true },
-  { id: 'agy', label: 'Antigravity', bin: 'agy', penAgent: 'agy', installed: true },
-  { id: 'copilot', label: 'GitHub Copilot', bin: 'copilot', penAgent: 'copilot', installed: true }
-]
-
-const MODELS_CACHE_STORAGE_KEY = 'orca-pen-dev:models-cache'
-
-function loadCachedModels(): Record<string, ModelOption[]> {
-  try {
-    const raw = localStorage.getItem(MODELS_CACHE_STORAGE_KEY)
-    if (!raw) return {}
-    const parsed = JSON.parse(raw) as Record<string, ModelOption[]>
-    return parsed && typeof parsed === 'object' ? parsed : {}
-  } catch {
-    return {}
-  }
-}
-
-function saveCachedModels(cache: Record<string, ModelOption[]>) {
-  try {
-    localStorage.setItem(MODELS_CACHE_STORAGE_KEY, JSON.stringify(cache))
-  } catch {}
-}
-
-const AGENT_MODELS: Record<string, ModelOption[]> = loadCachedModels()
-const AGENT_MODEL_ERRORS: Record<string, string> = {}
-
-function groupModels(models: ModelOption[]): GroupedModel[] {
-  const groups = new Map<string, GroupedModel>()
-  for (const m of models) {
-    const effortMatch = m.id.match(/-(low|medium|high|xhigh)$/)
-    const labelEffort = m.label.match(/\s*\((Low|Medium|High|XHigh)\)$/i)
-    const canGroup = Boolean(effortMatch && labelEffort && !m.id.startsWith('gpt-oss'))
-    const baseName = canGroup ? m.label.replace(/\s*\((Low|Medium|High|XHigh)\)$/i, '').trim() : m.label
-    let g = groups.get(baseName)
-    if (!g) {
-      g = { baseName, efforts: {}, fallbackId: m.id }
-      groups.set(baseName, g)
-    }
-    if (canGroup && effortMatch) {
-      g.efforts[effortMatch[1] as EffortLevel] = m.id
-    }
-  }
-  return Array.from(groups.values())
-}
-
 export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
   let cliAgents = [...DEFAULT_AGENTS]
   let selectedAgentId = options.initialState?.agentId || 'claude'
@@ -141,7 +56,20 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
   let turns: ChatTurn[] = []
   let expanded = false
   let chatDocKey = ''
-  const ui: TranscriptUi = { openTurns: new Set(), openGroups: new Set(), openThoughts: new Set() }
+  const ui: TranscriptUi = {
+    openTurns: new Set(),
+    openGroups: new Set(),
+    openThoughts: new Set(),
+    onPermissionDecision: (turnId, itemId, decision) => {
+      const turn = turns.find((t) => t.id === turnId)
+      const item = turn?.items.find((i) => i.id === itemId && i.type === 'permission')
+      if (item && item.type === 'permission') {
+        item.status = decision === 'allow_once' ? 'allowed' : 'rejected'
+        renderHistory()
+      }
+      void orca.plugin.request('pen.chatPermission', { docKey: chatDocKey, turnId, itemId, decision }).catch(() => {})
+    }
+  }
 
   const dock = document.createElement('div')
   dock.className = 'chat-dock'
@@ -153,7 +81,7 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
       <div class="chat-history" id="chat-history"></div>
       <div class="chat-input-shell" style="position:relative;">
         <div class="chat-popover slash-commands-popover" id="chat-slash-popover"></div>
-        <textarea class="chat-input" id="chat-input" rows="1" placeholder="Describe a design, edit, or type / for commands (@selected supported)..."></textarea>
+        <textarea class="chat-input" id="chat-input" rows="2" placeholder="Describe a design, edit, or type /"></textarea>
         <div class="chat-bar">
           <div class="chat-bar-left">
             <button class="icon-btn-sm" id="chat-attach-btn" title="Mention selected node (@selected)">+</button>
@@ -194,214 +122,22 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
   }
   syncEffortFromModel(selectedModel)
 
-  const getActiveAgent = (): CliAgentInfo => cliAgents.find((a) => a.id === selectedAgentId) ?? cliAgents[0]
-
-  const getActiveGroup = (): GroupedModel | undefined => {
-    const groups = groupModels(AGENT_MODELS[selectedAgentId] ?? [])
-    return groups.find((g) => g.fallbackId === selectedModel || Object.values(g.efforts).includes(selectedModel)) ?? groups[0]
-  }
-
-  const renderPickerButton = () => {
-    const agent = getActiveAgent()
-    const group = getActiveGroup()
-    chatPickerIcon.innerHTML = AGENT_SVGS[agent.id] ?? ''
-    const modelText = modelsLoading ? 'Loading…' : group ? group.baseName : selectedModel || 'Select model'
-    const effortShort = EFFORT_LABELS.find((e) => e.key === selectedEffort)?.short ?? 'Med'
-    const hasEfforts = group ? Object.keys(group.efforts).length > 0 : false
-    const modeTag = executionMode === 'terminal' ? ' (Term)' : ''
-    chatPickerLabel.innerHTML =
-      `<span style="font-weight:600;">${agent.label}${modeTag}</span>` +
-      `<span style="opacity:0.45;margin:0 4px;">·</span>` +
-      `<span style="opacity:0.8;">${modelText}${hasEfforts && !modelsLoading ? ` ${effortShort}` : ''}</span>`
-  }
-
-  const refreshModelsForAgent = async (agentId: string, force = false) => {
-    if (!force && AGENT_MODELS[agentId]?.length) return
-    modelsLoading = true
-    delete AGENT_MODEL_ERRORS[agentId]
-    if (selectedAgentId === agentId) {
-      renderPickerButton()
-      if (chatPickerPopover.classList.contains('open')) renderPickerPopover()
-    }
-    try {
-      const res = (await orca.plugin.request('pen.listModels', { agentId, force })) as {
-        models?: ModelOption[]
-        error?: string
-      }
-      const models = res?.models ?? []
-      AGENT_MODELS[agentId] = models
-      if (models.length > 0) {
-        saveCachedModels(AGENT_MODELS)
-      }
-      if (res?.error) AGENT_MODEL_ERRORS[agentId] = res.error
-      if (selectedAgentId === agentId) {
-        const list = AGENT_MODELS[agentId]
-        if (list.length > 0 && !list.some((m) => m.id === selectedModel)) {
-          selectedModel = list[0].id
-          syncEffortFromModel(selectedModel)
-          options.onStateChange?.()
-        } else if (list.length === 0) {
-          selectedModel = ''
-        }
-      }
-    } catch (err) {
-      AGENT_MODELS[agentId] = []
-      AGENT_MODEL_ERRORS[agentId] = err instanceof Error ? err.message : 'Failed to load models'
-    } finally {
-      modelsLoading = false
-      if (selectedAgentId === agentId) {
-        renderPickerButton()
-        if (chatPickerPopover.classList.contains('open')) renderPickerPopover()
-      }
-    }
-  }
-
-  const renderPickerPopover = () => {
-    chatPickerPopover.innerHTML = ''
-    chatPickerPopover.onclick = (e) => e.stopPropagation()
-
-    const tooltip = document.createElement('div')
-    tooltip.className = 'rail-tooltip'
-    chatPickerPopover.appendChild(tooltip)
-
-    const showTip = (anchor: HTMLElement, text: string) => {
-      const pr = chatPickerPopover.getBoundingClientRect()
-      const ar = anchor.getBoundingClientRect()
-      tooltip.textContent = text
-      tooltip.style.top = `${ar.top - pr.top + ar.height / 2}px`
-      tooltip.classList.add('visible')
-    }
-    const hideTip = () => tooltip.classList.remove('visible')
-
-    const rail = document.createElement('div')
-    rail.className = 'agent-rail'
-    for (const agent of cliAgents.filter((a) => a.installed)) {
-      const btn = document.createElement('button')
-      btn.className = 'agent-rail-btn' + (agent.id === selectedAgentId ? ' active' : '')
-      btn.innerHTML = AGENT_SVGS[agent.id] ?? agent.bin.slice(0, 2)
-      const agentModels = AGENT_MODELS[agent.id] ?? []
-      const previewModel =
-        agent.id === selectedAgentId
-          ? getActiveGroup()?.baseName ?? selectedModel
-          : groupModels(agentModels)[0]?.baseName ?? ''
-      const tipText = `${agent.label}${previewModel ? ` · ${previewModel}` : ''}`
-      btn.addEventListener('mouseenter', () => showTip(btn, tipText))
-      btn.addEventListener('mouseleave', hideTip)
-      btn.onclick = async () => {
-        hideTip()
-        selectedAgentId = agent.id
-        const models = AGENT_MODELS[agent.id] ?? []
-        selectedModel = models[0]?.id ?? ''
-        syncEffortFromModel(selectedModel)
-        renderPickerButton()
-        renderPickerPopover()
-        options.onStateChange?.()
-        await refreshModelsForAgent(agent.id, false)
-      }
-      rail.appendChild(btn)
-    }
-    chatPickerPopover.appendChild(rail)
-
-    const rightCol = document.createElement('div')
-    rightCol.className = 'agent-right-col'
-
-    const activeAgent = getActiveAgent()
-    const colHead = document.createElement('div')
-    colHead.className = 'agent-col-header'
-    colHead.innerHTML = `<span>${activeAgent.label}</span>`
-    const modeChip = document.createElement('button')
-    modeChip.className = 'mode-chip'
-    modeChip.textContent = executionMode === 'terminal' ? 'Terminal' : 'Canvas'
-    modeChip.onclick = () => {
-      executionMode = executionMode === 'canvas' ? 'terminal' : 'canvas'
-      renderPickerButton()
-      renderPickerPopover()
-      options.onStateChange?.()
-    }
-    colHead.appendChild(modeChip)
-    rightCol.appendChild(colHead)
-
-    const searchRow = document.createElement('div')
-    searchRow.className = 'model-search-row'
-    searchRow.innerHTML = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>`
-    const searchInput = document.createElement('input')
-    searchInput.className = 'model-search-input'
-    searchInput.placeholder = `Search ${activeAgent.label} models...`
-    const refreshBtn = document.createElement('button')
-    refreshBtn.className = 'icon-btn-sm'
-    refreshBtn.title = 'Refresh models'
-    refreshBtn.innerHTML = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>`
-    refreshBtn.onclick = () => void refreshModelsForAgent(selectedAgentId, true)
-    searchRow.append(searchInput, refreshBtn)
-    rightCol.appendChild(searchRow)
-
-    const listEl = document.createElement('div')
-    listEl.className = 'model-list'
-    rightCol.appendChild(listEl)
-
-    const allGroups = groupModels(AGENT_MODELS[selectedAgentId] ?? [])
-    const renderItems = (query: string) => {
-      listEl.innerHTML = ''
-      if (modelsLoading) {
-        listEl.innerHTML = `<div style="flex:1;display:flex;align-items:center;justify-content:center;gap:8px;padding:24px 10px;font-size:12.5px;opacity:0.65;"><span class="chat-spinner visible"></span><span>Loading models…</span></div>`
-        return
-      }
-      const q = query.trim().toLowerCase()
-      const filtered = q ? allGroups.filter((g) => g.baseName.toLowerCase().includes(q)) : allGroups
-      if (filtered.length === 0) {
-        const errText = AGENT_MODEL_ERRORS[selectedAgentId]
-        listEl.innerHTML = `<div style="padding:18px 10px;font-size:12.5px;opacity:0.6;text-align:center;">${errText ? errText.slice(0, 120) : 'No available models'}</div>`
-        return
-      }
-      const activeGroup = getActiveGroup()
-      for (const g of filtered) {
-        const isActive = activeGroup?.baseName === g.baseName
-        const resolvedId = g.efforts[selectedEffort] ?? Object.values(g.efforts)[0] ?? g.fallbackId
-        const btn = document.createElement('button')
-        btn.className = 'model-item' + (isActive ? ' active' : '')
-        btn.title = resolvedId
-        btn.innerHTML = `<span>${g.baseName}</span><span>${isActive ? '✓' : ''}</span>`
-        btn.onclick = () => {
-          selectedModel = resolvedId
-          syncEffortFromModel(selectedModel)
-          renderPickerButton()
-          chatPickerPopover.classList.remove('open')
-          options.onStateChange?.()
-        }
-        listEl.appendChild(btn)
-      }
-    }
-
-    searchInput.addEventListener('input', () => renderItems(searchInput.value))
-    renderItems('')
-
-    const effortBar = document.createElement('div')
-    effortBar.className = 'model-effort-bar'
-    effortBar.innerHTML = `<span>Effort</span>`
-    const pills = document.createElement('div')
-    pills.className = 'effort-pills'
-    for (const { key, short } of EFFORT_LABELS) {
-      const btn = document.createElement('button')
-      btn.className = 'effort-btn' + (selectedEffort === key ? ' active' : '')
-      btn.textContent = short
-      btn.onclick = () => {
-        selectedEffort = key
-        const g = getActiveGroup()
-        if (g?.efforts[key]) {
-          selectedModel = g.efforts[key]!
-        }
-        renderPickerButton()
-        renderPickerPopover()
-        options.onStateChange?.()
-      }
-      pills.appendChild(btn)
-    }
-    effortBar.appendChild(pills)
-    rightCol.appendChild(effortBar)
-
-    chatPickerPopover.appendChild(rightCol)
-    requestAnimationFrame(() => searchInput.focus())
-  }
+  const picker = createChatPicker({
+    pickerBtn: chatPickerBtn,
+    pickerIcon: chatPickerIcon,
+    pickerLabel: chatPickerLabel,
+    pickerPopover: chatPickerPopover,
+    getState: () => ({ cliAgents, selectedAgentId, selectedModel, selectedEffort, executionMode }),
+    setState: (patch) => {
+      if (patch.cliAgents !== undefined) cliAgents = patch.cliAgents
+      if (patch.selectedAgentId !== undefined) selectedAgentId = patch.selectedAgentId
+      if (patch.selectedModel !== undefined) selectedModel = patch.selectedModel
+      if (patch.selectedEffort !== undefined) selectedEffort = patch.selectedEffort
+      if (patch.executionMode !== undefined) executionMode = patch.executionMode
+    },
+    syncEffortFromModel,
+    onStateChange: options.onStateChange
+  })
 
   const updateChatSendState = () => {
     chatSend.classList.toggle('ready', chatBusy || chatInput.value.trim().length > 0)
@@ -420,42 +156,6 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
     updateChatSendState()
   })
 
-  const refreshInstalledAgents = async () => {
-    try {
-      const res = (await orca.plugin.request('pen.listAgents')) as { agents?: CliAgentInfo[] }
-      if (res?.agents?.length) {
-        const installed = res.agents.filter((a) => a.installed)
-        if (installed.length > 0) {
-          const prevIds = cliAgents.map((a) => a.id).join(',')
-          const nextIds = installed.map((a) => a.id).join(',')
-          cliAgents = installed
-          if (!cliAgents.some((a) => a.id === selectedAgentId)) {
-            selectedAgentId = cliAgents[0].id
-            selectedModel = AGENT_MODELS[selectedAgentId]?.[0]?.id ?? ''
-          }
-          if (prevIds !== nextIds) {
-            renderPickerButton()
-            if (chatPickerPopover.classList.contains('open')) renderPickerPopover()
-          }
-        }
-      }
-    } catch {}
-  }
-
-  chatPickerBtn.addEventListener('click', (e) => {
-    e.stopPropagation()
-    const willOpen = !chatPickerPopover.classList.contains('open')
-    if (willOpen) {
-      renderPickerPopover()
-      void refreshInstalledAgents()
-    }
-    chatPickerPopover.classList.toggle('open', willOpen)
-  })
-
-  window.addEventListener('focus', () => {
-    void refreshInstalledAgents()
-  })
-
   interface SlashCommand {
     name: string
     description: string
@@ -468,13 +168,16 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
       name: '/clear',
       description: 'Clear chat conversation history',
       execute: async () => {
+        if (!chatDocKey && options.ensureDocKey) {
+          try { chatDocKey = await options.ensureDocKey() } catch {}
+        }
         if (chatDocKey) {
           await orca.plugin.request('pen.chatClear', { docKey: chatDocKey }).catch(() => {})
         }
         turns = []
         expanded = false
-        renderHistory()
         setBusy(false)
+        renderHistory()
       }
     },
     {
@@ -544,6 +247,7 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
       name: '/reset',
       description: 'Re-sync session state from worker',
       execute: async () => {
+        setBusy(false)
         await refreshFromWorker()
       }
     },
@@ -554,83 +258,21 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
     }
   ]
 
-  let selectedSlashIndex = 0
-  let currentFilteredCommands: SlashCommand[] = []
-
-  const closeSlashPopover = () => {
-    chatSlashPopover.classList.remove('open')
-    chatSlashPopover.innerHTML = ''
-    currentFilteredCommands = []
-    selectedSlashIndex = 0
-  }
-
-  const renderSlashPopover = (commands: SlashCommand[], activeIdx: number) => {
-    currentFilteredCommands = commands
-    selectedSlashIndex = Math.max(0, Math.min(activeIdx, commands.length - 1))
-    chatSlashPopover.innerHTML = commands
-      .map((cmd, i) => {
-        const activeClass = i === selectedSlashIndex ? 'active' : ''
-        const hint = cmd.argumentHint ? `<span class="slash-item-hint">${cmd.argumentHint}</span>` : ''
-        return `
-          <button class="slash-item ${activeClass}" data-index="${i}">
-            <div>
-              <span class="slash-item-name">${cmd.name}</span>
-              ${hint}
-            </div>
-            <span class="slash-item-desc">${cmd.description}</span>
-          </button>
-        `
-      })
-      .join('')
-    chatSlashPopover.classList.add('open')
-
-    chatSlashPopover.querySelectorAll('.slash-item').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation()
-        const idx = Number((btn as HTMLElement).dataset.index)
-        const chosen = currentFilteredCommands[idx]
-        if (chosen) void selectSlashCommand(chosen)
-      })
-    })
-  }
-
-  const selectSlashCommand = async (cmd: SlashCommand) => {
-    if (cmd.execute && !cmd.argumentHint) {
-      chatInput.value = ''
-      chatInput.style.height = 'auto'
-      closeSlashPopover()
-      await cmd.execute()
-    } else {
-      chatInput.value = `${cmd.name} `
-      closeSlashPopover()
-      chatInput.focus()
-      updateChatSendState()
-    }
-  }
-
-  const updateSlashAutocomplete = () => {
-    const val = chatInput.value
-    if (val.startsWith('/') && !val.includes('\n')) {
-      const query = val.slice(1).split(' ')[0].toLowerCase()
-      const matches = SLASH_COMMANDS.filter(
-        (cmd) => cmd.name.slice(1).startsWith(query) || cmd.description.toLowerCase().includes(query)
-      )
-      if (matches.length > 0) {
-        renderSlashPopover(matches, 0)
-        return
-      }
-    }
-    closeSlashPopover()
-  }
+  const slashMenu = createSlashMenu({
+    popover: chatSlashPopover,
+    input: chatInput,
+    commands: SLASH_COMMANDS,
+    onInputChanged: () => updateChatSendState()
+  })
 
   chatInput.addEventListener('input', () => {
     updateChatSendState()
-    updateSlashAutocomplete()
+    slashMenu.updateAutocomplete()
   })
 
   window.addEventListener('click', () => {
     chatPickerPopover.classList.remove('open')
-    closeSlashPopover()
+    slashMenu.close()
   })
 
   dock.querySelector('#chat-attach-btn')!.addEventListener('click', () => {
@@ -722,39 +364,53 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
   window.addEventListener('focus', () => void refreshFromWorker())
 
   const buildPrompt = (rawPrompt: string): string => {
-    const doc = options.getDocument()
-    const outline = buildDocumentOutline(doc)
     const node = options.getSelectedNode()
     const selectionContext = node
-      ? `Selected node: id="${node.id}", name="${node.name ?? ''}", type="${node.type}"`
-      : 'No specific node selected'
+      ? `Selected element: id="${node.id}", name="${node.name ?? ''}", type="${node.type}"`
+      : 'No specific element selected'
 
     return [
       rawPrompt,
       '',
-      '--- Current Canvas Outline ---',
-      outline,
       selectionContext,
       '',
       'CRITICAL RULES:',
       '- Keep all existing top-level screens and frames. Do NOT drop or erase existing screens (e.g. Login Screen).',
       '- When adding or editing an element inside a screen, keep all sibling elements intact.',
-      '- Return the complete valid updated JSON file with all screens preserved.'
+      '- PREFER using surgical pen-dev MCP tools (get_document_outline, insert_element, patch_node, etc.) rather than full rewrites.'
     ].join('\n')
   }
 
   const sendChatPrompt = async () => {
     let rawPrompt = chatInput.value.trim()
-    if (!rawPrompt || chatBusy || options.isReadOnly()) return
+    if (!rawPrompt) return
 
-    closeSlashPopover()
+    slashMenu.close()
 
-    // 1. Exact match for slash commands without arguments
-    const exactCmd = SLASH_COMMANDS.find((cmd) => cmd.name === rawPrompt)
+    // 1. Exact match for slash commands without arguments — runs even if chat was busy/stuck!
+    const exactCmd = slashMenu.findExact(rawPrompt)
     if (exactCmd && exactCmd.execute) {
       chatInput.value = ''
       chatInput.style.height = 'auto'
       await exactCmd.execute()
+      return
+    }
+
+    if (chatBusy) return
+
+    if (options.isReadOnly()) {
+      const turn: ChatTurn = {
+        id: `local-${Date.now()}`,
+        prompt: rawPrompt,
+        agentId: selectedAgentId,
+        model: selectedModel,
+        startedAt: Date.now(),
+        endedAt: Date.now(),
+        status: 'error',
+        error: 'Cannot edit: document is open in read-only mode.',
+        items: []
+      }
+      upsertTurn(turn)
       return
     }
 
@@ -780,7 +436,7 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
       return
     }
 
-    const agent = getActiveAgent()
+    const agent = cliAgents.find((a) => a.id === selectedAgentId) ?? cliAgents[0]
     chatInput.value = ''
     chatInput.style.height = 'auto'
 
@@ -790,9 +446,35 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
           ok: boolean
           error?: string
         }
-        if (!res?.ok) chatInput.value = rawPrompt
-      } catch {
+        if (!res?.ok) {
+          chatInput.value = rawPrompt
+          const turn: ChatTurn = {
+            id: `local-${Date.now()}`,
+            prompt: rawPrompt,
+            agentId: selectedAgentId,
+            model: selectedModel,
+            startedAt: Date.now(),
+            endedAt: Date.now(),
+            status: 'error',
+            error: res?.error || 'Failed to launch terminal agent in Orca.',
+            items: []
+          }
+          upsertTurn(turn)
+        }
+      } catch (err) {
         chatInput.value = rawPrompt
+        const turn: ChatTurn = {
+          id: `local-${Date.now()}`,
+          prompt: rawPrompt,
+          agentId: selectedAgentId,
+          model: selectedModel,
+          startedAt: Date.now(),
+          endedAt: Date.now(),
+          status: 'error',
+          error: err instanceof Error ? err.message : 'Terminal launch failed',
+          items: []
+        }
+        upsertTurn(turn)
       }
       return
     }
@@ -800,20 +482,68 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
     setBusy(true)
     try {
       if (options.ensureDocKey) chatDocKey = await options.ensureDocKey()
-      const res = (await orca.plugin.request('pen.chatSend', {
+
+      const docText = serializePenDocument(options.getDocument())
+      let uploadId: string | undefined
+      let directJson: string | undefined = docText
+
+      // Orca frame request payload cap is 65KB; chunk anything over 25KB
+      const CHUNK_SIZE = 25000
+      if (docText.length > CHUNK_SIZE) {
+        uploadId = `up-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+        directJson = undefined
+        const total = Math.ceil(docText.length / CHUNK_SIZE)
+        for (let i = 0; i < total; i++) {
+          const chunk = docText.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE)
+          await orca.plugin.request('pen.chatUploadChunk', { uploadId, index: i, total, chunk })
+        }
+      }
+
+      const sendPayload: Record<string, unknown> = {
         docKey: chatDocKey,
         prompt: buildPrompt(rawPrompt),
         agentId: agent.id,
-        model: selectedModel,
-        documentJson: serializePenDocument(options.getDocument())
-      })) as { ok: boolean; error?: string }
+        model: selectedModel
+      }
+      if (directJson !== undefined) sendPayload.documentJson = directJson
+      if (uploadId !== undefined) sendPayload.uploadId = uploadId
+
+      const res = (await orca.plugin.request(
+        'pen.chatSend',
+        JSON.parse(JSON.stringify(sendPayload))
+      )) as { ok: boolean; error?: string }
       if (!res?.ok) {
+        setBusy(false)
         chatInput.value = rawPrompt
+        const turn: ChatTurn = {
+          id: `local-${Date.now()}`,
+          prompt: rawPrompt,
+          agentId: selectedAgentId,
+          model: selectedModel,
+          startedAt: Date.now(),
+          endedAt: Date.now(),
+          status: 'error',
+          error: res?.error || 'Agent request was not accepted by worker.',
+          items: []
+        }
+        upsertTurn(turn)
         await refreshFromWorker()
       }
-    } catch {
+    } catch (err) {
       chatInput.value = rawPrompt
       setBusy(false)
+      const turn: ChatTurn = {
+        id: `local-${Date.now()}`,
+        prompt: rawPrompt,
+        agentId: selectedAgentId,
+        model: selectedModel,
+        startedAt: Date.now(),
+        endedAt: Date.now(),
+        status: 'error',
+        error: err instanceof Error ? err.message : 'Communication error with plugin worker',
+        items: []
+      }
+      upsertTurn(turn)
     }
   }
 
@@ -827,33 +557,8 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
     else void sendChatPrompt()
   })
   chatInput.addEventListener('keydown', (e) => {
-    if (chatSlashPopover.classList.contains('open') && currentFilteredCommands.length > 0) {
-      if (e.key === 'ArrowDown') {
-        e.preventDefault()
-        selectedSlashIndex = (selectedSlashIndex + 1) % currentFilteredCommands.length
-        renderSlashPopover(currentFilteredCommands, selectedSlashIndex)
-        return
-      }
-      if (e.key === 'ArrowUp') {
-        e.preventDefault()
-        selectedSlashIndex = (selectedSlashIndex - 1 + currentFilteredCommands.length) % currentFilteredCommands.length
-        renderSlashPopover(currentFilteredCommands, selectedSlashIndex)
-        return
-      }
-      if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
-        e.preventDefault()
-        const chosen = currentFilteredCommands[selectedSlashIndex]
-        if (chosen) {
-          void selectSlashCommand(chosen)
-          return
-        }
-      }
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        closeSlashPopover()
-        return
-      }
-    }
+    if (e.isComposing) return
+    if (slashMenu.handleKeyDown(e)) return
 
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
@@ -861,10 +566,10 @@ export function createChatBox(options: ChatBoxOptions): ChatBoxHandle {
     }
   })
 
-  renderPickerButton()
+  picker.renderButton()
   void (async () => {
-    await refreshInstalledAgents()
-    await refreshModelsForAgent(selectedAgentId)
+    await picker.refreshInstalledAgents()
+    await picker.refreshModelsForAgent(selectedAgentId)
   })()
 
   return {
